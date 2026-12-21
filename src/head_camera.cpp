@@ -8,6 +8,14 @@
 #include <mutex>
 
 namespace mgs5vr {
+Pose uprightOrigin(Pose pose) noexcept {
+    const auto forward=rotate(pose.orientation,{0,0,1});
+    const float yaw=forward.x*forward.x+forward.z*forward.z>.0001f
+        ?std::atan2(forward.x,forward.z)
+        :[&]{const auto right=rotate(pose.orientation,{1,0,0});return std::atan2(-right.z,right.x);}();
+    pose.orientation={0,std::sin(yaw*.5f),0,std::cos(yaw*.5f)};
+    return pose;
+}
 std::optional<float> physicalFloorHeightOffset(float headY,float floorY,float units,float standingEyeHeight){
     const float height=(headY-floorY)*units;
     if(!std::isfinite(height)||!std::isfinite(standingEyeHeight)||!std::isfinite(units)||units<=0
@@ -22,7 +30,6 @@ float horizontalYaw(Quat orientation){
     return std::atan2(-right.z,right.x);
 }
 Quat yawRotation(float yaw){return {0,std::sin(yaw*.5f),0,std::cos(yaw*.5f)};}
-Pose uprightOrigin(Pose pose){pose.orientation=yawRotation(horizontalYaw(pose.orientation));return pose;}
 Quat inverseQuat(Quat q){
     const float norm2=q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w;
     if(!std::isfinite(norm2)||norm2<.000001f)return {0,0,0,1};
@@ -221,15 +228,19 @@ void HeadCamera::track(Pose head,bool tracked,uint64_t time){
 }
 void HeadCamera::trackStereo(Pose head,const std::array<EyeView,2>& views,bool tracked,uint64_t time,ControllerFrame controllers){
     std::lock_guard lock(mutex_);
+    const bool recovering=!tracking_&&active_&&suspended_&&reason_==HeadCameraStop::trackingLost;
     tracking_=tracked&&valid(head)&&(!time_||time>=time_);
     for(const auto& eye:views)tracking_=tracking_&&valid(eye.pose)&&valid(eye.fov);
     const auto separation=views[1].pose.position-views[0].pose.position;
     tracking_=tracking_&&dot(separation,separation)>0.0001f&&dot(separation,separation)<0.04f;
     stereoTracking_=tracking_;
     if(tracking_){
+        const bool knownSpaceChange=trackingEpoch_&&controllers.referenceEpoch!=trackingEpoch_
+            &&controllers.referenceChain&&controllers.referenceChain==trackingChain_;
+        const Pose newFromOld=knownSpaceChange?compose(inverse(controllers.referenceFromLocal),referenceFromLocal_):Pose{};
         if(controllers.seatedMode&&!seatedMode_)seatedHeadY_=head.position.y;
         else if(controllers.seatedMode&&trackingEpoch_&&controllers.referenceEpoch!=trackingEpoch_)
-            seatedHeadY_+=head.position.y-head_.position.y;
+            seatedHeadY_+=knownSpaceChange?compose(newFromOld,head_).position.y-head_.position.y:head.position.y-head_.position.y;
         seatedMode_=controllers.seatedMode;
         const bool enteringAvatarEditor=controllers.avatarEditor&&!controllers_.avatarEditor;
         const bool leavingAvatarEditor=!controllers.avatarEditor&&controllers_.avatarEditor;
@@ -251,7 +262,7 @@ void HeadCamera::trackStereo(Pose head,const std::array<EyeView,2>& views,bool t
             // eye images even when FOX keeps the same camera object. Preserve
             // the last source view across AvatarEdit->demo so a new authored
             // shot camera can be adopted after its old source retires.
-            rig_={};if(authoredCameraChanged)lastView_={};++activation_;activationCause_=1;resetStabilization(this);
+            rig_={};if(authoredCameraChanged)lastView_={};++activation_;++cabinSceneGeneration_;activationCause_=1;resetStabilization(this);
             if(authoredCameraChanged||scriptedDemoChanged){sceneTransitionActivation_=activation_;sceneTransitionAt_=time;}
         }
         if(trackingEpoch_&&controllers.referenceEpoch&&controllers.referenceEpoch!=trackingEpoch_&&(active_||pending_||awaitingPlayer_)){
@@ -261,8 +272,12 @@ void HeadCamera::trackStereo(Pose head,const std::array<EyeView,2>& views,bool t
                 // viewpoint or the panel already anchored in this world.
                 // Gameplay resumes in this new reference space too: carrying
                 // the old origin through menu close would teleport the view.
-                origin_=uprightOrigin(compose(compose(head,inverse(head_)),origin_));
-                if(nativeMenuOpen_&&menuAnchored_){menuNative_=lastView_.nativePose;menuHead_=head;}
+                // Keep the actual reach or step between samples across a
+                // tracking-space change when the runtime supplies its transform.
+                const auto rebase=knownSpaceChange?newFromOld:compose(head,inverse(head_));
+                origin_=uprightOrigin(compose(rebase,origin_));
+                if(nativeMenuOpen_&&menuAnchored_)menuHead_=compose(rebase,menuHead_);
+                if(cameraFreezeAnchored_)cameraFreezeHead_=compose(rebase,cameraFreezeHead_);
                 // LOCAL rebasing changes tracking coordinates, not the native
                 // actor's posture or measured anatomical standing height.
                 rig_={};++activation_;activationCause_=2;
@@ -290,11 +305,22 @@ void HeadCamera::trackStereo(Pose head,const std::array<EyeView,2>& views,bool t
         const auto mounted=[](const ControllerFrame& c){
             return c.cabinTransit||c.vehicleMounted||stationaryWeaponAction(c.nativeActionId);
         };
-        const bool mountChanged=mounted(controllers_)!=mounted(controllers)
-            ||(mounted(controllers)&&(controllers_.cabinTransit!=controllers.cabinTransit
-                ||controllers_.vehicleView.object!=controllers.vehicleView.object
-                ||((stationaryWeaponAction(controllers_.nativeActionId)||stationaryWeaponAction(controllers.nativeActionId))
-                    &&controllers_.nativeActionId!=controllers.nativeActionId)));
+        // A brief tracking gap clears input. It does not board a second
+        // helicopter. Recover only the last matching passenger identity,
+        // never its button, hand or stick state.
+        const bool sameFlight=recovering&&driverView_.valid&&driverView_.passenger
+            &&driverView_.camera==camera_&&driverView_.owner==playerOwner_&&playerOwner_
+            &&driverView_.activation==activation_&&time>=driverView_.time&&time-driverView_.time<=500
+            &&controllers.referenceEpoch&&driverView_.referenceEpoch==controllers.referenceEpoch
+            &&lastView_.applied&&lastView_.activation==activation_&&lastView_.playerOwner==playerOwner_
+            &&lastView_.controllers.cabinTransit&&lastView_.controllers.referenceEpoch==controllers.referenceEpoch
+            &&lastView_.controllers.presentationEpoch==controllers.presentationEpoch;
+        const auto& priorMount=sameFlight?lastView_.controllers:controllers_;
+        const bool mountChanged=mounted(priorMount)!=mounted(controllers)
+            ||(mounted(controllers)&&(priorMount.cabinTransit!=controllers.cabinTransit
+                ||priorMount.vehicleView.object!=controllers.vehicleView.object
+                ||((stationaryWeaponAction(priorMount.nativeActionId)||stationaryWeaponAction(controllers.nativeActionId))
+                    &&priorMount.nativeActionId!=controllers.nativeActionId)));
         const bool passengerExit=controllers.cabinTransit&&controllers.contextInteract&&!controllers_.contextInteract;
         if(mountChanged||passengerExit){
             // Seat entry starts at the native contact, independent of the
@@ -308,10 +334,14 @@ void HeadCamera::trackStereo(Pose head,const std::array<EyeView,2>& views,bool t
             snapTranslation_={};snapYaw_=controllers.snapYaw;driverView_={};rig_={};
             resetStabilization(this);
         }
-        if(controllers_.cabinTransit&&!controllers.cabinTransit)
+        if(priorMount.cabinTransit&&!controllers.cabinTransit)
             fieldPostureUntil_=time+900;
+        trackingChain_=controllers.referenceChain;referenceFromLocal_=controllers.referenceFromLocal;
         head_=head;views_=views;controllers_=controllers;trackingEpoch_=controllers.referenceEpoch;time_=time;++sequence_;
-    }else {controllers_={};suspendLocked(HeadCameraStop::trackingLost);}
+    }else {
+        if(controllers_.cabinTransit)rig_={};
+        controllers_={};suspendLocked(HeadCameraStop::trackingLost);
+    }
 }
 void HeadCamera::toggle(){
     std::lock_guard lock(mutex_);
@@ -350,7 +380,12 @@ void HeadCamera::setNativeMenuOpen(bool open,bool idroid,bool pause,bool idroidP
         &&lastView_.applied&&lastView_.activation==activation_&&lastView_.playerOwner==playerOwner_
         &&lastView_.controllers.referenceEpoch==controllers_.referenceEpoch
         &&!controllers_.loading&&!controllers_.frontEnd&&!controllers_.scriptedDemo;
-    const bool retainMenuAnchor=open&&((nativeMenuOpen_&&menuAnchored_)||resumePausedMenu);
+    // A live handset can move away from the point where it first opened.
+    // Help/Pause must inherit the last accepted passenger or ACC view.
+    const bool movedCabinMenu=nativeIdroidOpen_&&!nativeIdroidPaused_&&(!nextIdroid||nextPaused)
+        &&active_&&!suspended_&&lastView_.applied&&lastView_.activation==activation_
+        &&lastView_.menuGeneration==menuGeneration_&&lastView_.menuIdroid&&lastView_.cabinBaseTracked;
+    const bool retainMenuAnchor=open&&((nativeMenuOpen_&&menuAnchored_&&!movedCabinMenu)||resumePausedMenu);
     if(resumePausedMenu){
         active_=true;pending_=awaitingPlayer_=suspended_=false;reason_=HeadCameraStop::none;
     }
@@ -416,7 +451,13 @@ void HeadCamera::awaitScene(bool nativeLoading){
 }
 bool HeadCamera::available() const {std::lock_guard lock(mutex_);return enabled_;}
 bool HeadCamera::active() const {std::lock_guard lock(mutex_);return active_&&!awaitingScene_;}
-HeadCameraStatus HeadCamera::status() const {std::lock_guard lock(mutex_);return {enabled_,active_&&!awaitingScene_,pending_,awaitingScene_?HeadCameraStop::sceneUnavailable:reason_,cancellations_,activation_,suspended_,awaitingPlayer_||awaitingScene_,nativeMenuOpen_,nativeIdroidOpen_,rigRejectFlags_,rigAgeMs_,sceneTransitionActivation_,activationCause_,camera_,playerOwner_,ownerHeadTime_,awaitCause_,awaitJoinFlags_,awaitTime_,awaitOwnerAge_};}
+HeadCameraStatus HeadCamera::status() const {
+    std::lock_guard lock(mutex_);
+    return {enabled_,active_&&!awaitingScene_,pending_,awaitingScene_?HeadCameraStop::sceneUnavailable:reason_,
+        cancellations_,activation_,suspended_,awaitingPlayer_||awaitingScene_,nativeMenuOpen_,nativeIdroidOpen_,
+        rigRejectFlags_,rigAgeMs_,sceneTransitionActivation_,activationCause_,camera_,playerOwner_,ownerHeadTime_,
+        awaitCause_,awaitJoinFlags_,awaitTime_,awaitOwnerAge_,menuGeneration_};
+}
 bool HeadCamera::staleDemoRecoveryReady() const {
     const auto candidate=nativeDemoSnapshot();
     if(candidate.mode!=NativeDemoMode::staleCandidate||!candidate.candidateKey)return false;
@@ -526,7 +567,7 @@ std::optional<Pose> HeadCamera::openingTrackingOrigin(uint64_t now) const{
     // The title camera is already anchored before Press Start. If the player
     // turns while entering the menu, the first rack must keep that cabin
     // anchor rather than adopting the newer head direction.
-    if(active_&&controllers_.frontEnd&&!frame.controllers.openingWorldAnchored
+    if(active_&&(controllers_.frontEnd||controllers_.cabinPlay)&&!frame.controllers.openingWorldAnchored
        &&tracking_&&now>=time_&&now-time_<=150)return origin_;
     if(!active_||frame.activation!=activation_||!frame.applied
        ||!frame.controllers.openingWorldAnchored||now<frame.sampleTime||now-frame.sampleTime>150
@@ -538,7 +579,7 @@ std::optional<Pose> HeadCamera::openingTrackingOrigin(uint64_t now) const{
 }
 HeadCameraSample HeadCamera::resolveLocked(uintptr_t camera,Pose nativePose,uint64_t time,bool useRig,bool nativeEyeJoined){
     const auto sourceCamera=nativePose;
-    HeadCameraSample result{nativePose,head_,sequence_,activation_,false};
+    HeadCameraSample result{nativePose,head_,sequence_,activation_,cabinSceneGeneration_,false};
     result.menuGeneration=menuGeneration_;
     result.views=views_;result.sampleTime=time_;result.stereoTracked=stereoTracking_;
     if(!enabled_||!camera||!valid(nativePose))return result;
@@ -589,6 +630,13 @@ HeadCameraSample HeadCamera::resolveLocked(uintptr_t camera,Pose nativePose,uint
     const bool frozenCamera=controllers_.cameraWorldFrozen&&cameraFreezeAnchored_&&active_&&!nativeMenuOpen_;
     const bool liveHandheldMenu=spatialMenu&&nativeIdroidOpen_&&!nativeIdroidPaused_&&controllers_.handheldMenus
         &&!controllers_.cabinPlay&&!controllers_.frontEnd&&!controllers_.avatarEditor;
+    // Once the ACC handset admits walking, keep the room frame through
+    // focus changes. The skin solve applies accepted cabin travel exactly
+    // once. The phone's native seat-facing camera never supplies this origin.
+    const bool walkingCabinMenu=spatialMenu&&nativeIdroidOpen_&&!nativeIdroidPaused_
+        &&controllers_.handheldMenus&&controllers_.cabinPlay&&!controllers_.cabinTransit
+        &&(controllers_.handheldMenuFree||(lastView_.menuGeneration==menuGeneration_
+            &&lastView_.menuIdroid&&lastView_.controllers.cabinPlay&&lastView_.cabinBaseTracked));
     if(nativeMenuOpen_&&!spatialMenu&&!menuSceneHandoff){awaitPlayerLocked(2);return result;}
     if(spatialMenu){
         if(camera!=camera_)return result;
@@ -598,7 +646,8 @@ HeadCameraSample HeadCamera::resolveLocked(uintptr_t camera,Pose nativePose,uint
         // A guide can retain its own gameplay pause after its Help closes.
         // Keep the physical handset and fresh tracked rig, using the accepted
         // world anchor until that exact native tutorial releases its pause.
-        if(!nativeIdroidOpen_||nativeIdroidPaused_||!controllers_.handheldMenus||controllers_.cabinPlay)nativePose=menuNative_;
+        if(walkingCabinMenu)nativePose=frontEndOrigin_;
+        else if(!nativeIdroidOpen_||nativeIdroidPaused_||!controllers_.handheldMenus||controllers_.cabinPlay)nativePose=menuNative_;
         result.menuOpen=true;result.menuIdroid=nativeIdroidOpen_;result.menuPanel=menuPanel_;
         result.menuWorldQuad=!nativeIdroidOpen_||!controllers_.handheldMenus;
         result.playerOwner=playerOwner_;result.playerHead=lastView_.playerHead;
@@ -649,7 +698,7 @@ HeadCameraSample HeadCamera::resolveLocked(uintptr_t camera,Pose nativePose,uint
             camera_=camera;origin_=uprightOrigin(head_);frontEndOrigin_=uprightOrigin(sourceCamera);
             frontEndPanel_=compose(nativeTrackedPose(frontEndOrigin_,head_,head_),Pose{{},{0,-.05f,-1.3f}});
         }
-        playerOwner_=0;rig_={};awaitingPlayer_=pending_=false;active_=true;++activation_;activationCause_=5;
+        playerOwner_=0;rig_={};awaitingPlayer_=pending_=false;active_=true;++activation_;++cabinSceneGeneration_;activationCause_=5;
         sceneTransitionActivation_=activation_;sceneTransitionAt_=time;
     }else if(requirePlayerHead_&&(!authoredScene||(!camera_&&!controllers_.scriptedDemo))
        &&(pending_||active_||awaitingPlayer_)){
@@ -698,7 +747,7 @@ HeadCameraSample HeadCamera::resolveLocked(uintptr_t camera,Pose nativePose,uint
         if(camera_==camera&&!playerOwner_){
             // The scripted shot had no player owner. A fresh matching player
             // publication can take over immediately when control returns.
-            playerOwner_=found->owner;rig_={};lastView_={};++activation_;activationCause_=6;
+            playerOwner_=found->owner;rig_={};lastView_={};++activation_;++cabinSceneGeneration_;activationCause_=6;
             sceneTransitionActivation_=activation_;sceneTransitionAt_=time;
             resetStabilization(this);
         }
@@ -731,7 +780,7 @@ HeadCameraSample HeadCamera::resolveLocked(uintptr_t camera,Pose nativePose,uint
             camera_=camera;playerOwner_=found->owner;awaitingPlayer_=false;active_=true;
             const bool returningFromShot=sceneTransitionActivation_==activation_
                 &&time>=sceneTransitionAt_&&time-sceneTransitionAt_<=250;
-            ++activation_;activationCause_=7; // No eye image from before the menu may be reused.
+            ++activation_;++cabinSceneGeneration_;activationCause_=7; // No eye image from before the menu may be reused.
             if(returningFromShot)sceneTransitionActivation_=activation_;
         }
         // A scripted character can be scenery rather than the player's
@@ -751,7 +800,7 @@ HeadCameraSample HeadCamera::resolveLocked(uintptr_t camera,Pose nativePose,uint
         camera_=camera;playerOwner_=result.playerOwner;origin_=uprightOrigin(head_);
         frontEndOrigin_=uprightOrigin(nativePose);
         frontEndPanel_=compose(nativeTrackedPose(frontEndOrigin_,head_,head_),Pose{{},{0,-.05f,-1.3f}});
-        pending_=false;active_=true;++activation_;activationCause_=8;snapTranslation_={};snapYaw_=controllers_.snapYaw;
+        pending_=false;active_=true;++activation_;++cabinSceneGeneration_;activationCause_=8;snapTranslation_={};snapYaw_=controllers_.snapYaw;
     }
     if(!active_)return result;
     if(camera_!=camera){cancelLocked(HeadCameraStop::cameraChanged);return result;}
@@ -832,7 +881,11 @@ HeadCameraSample HeadCamera::resolveLocked(uintptr_t camera,Pose nativePose,uint
                 view={nativeYaw,rootYaw,0,camera,result.playerOwner,time,activation_,
                     controllers_.referenceEpoch,0,true};
                 view.passenger=controllers_.cabinTransit;
-                if(stationaryMount)view.lookYaw=nativeYaw;
+                if(stationaryMount){
+                    view.lookYaw=nativeYaw;
+                    view.mountEntryPosition=root.position;
+                    view.mountEntryUntil=time+1000;
+                }
                 if(view.passenger){
                     view.lookYaw=std::remainder(nativeYaw-rootYaw,6.283185307f);
                     view.headLocalOffset=rotate(inverseQuat(root.orientation),result.playerHead-root.position);
@@ -864,6 +917,21 @@ HeadCameraSample HeadCamera::resolveLocked(uintptr_t camera,Pose nativePose,uint
             }
             const bool looking=!view.passenger&&(std::abs(controllers_.vehicleViewInput[0])>.18f
                 ||std::abs(controllers_.vehicleViewInput[1])>.18f);
+            if(stationaryMount&&view.mountEntryUntil){
+                if(time>view.mountEntryUntil||looking||controllers_.mountedHandGrip[0]||controllers_.mountedHandGrip[1]){
+                    view.mountEntryUntil=0;
+                }else{
+                    // At Sloped West the mounted action starts while the game
+                    // is still moving Snake into place. Accept the authored
+                    // facing during that travel. A barrel pivot at a fixed
+                    // station or after taking a handle cannot steer the eyes.
+                    const auto step=root.position-view.mountEntryPosition;
+                    if(step.x*step.x+step.z*step.z>.001f*.001f){
+                        view.lookYaw=nativeYaw;
+                        view.mountEntryPosition=root.position;
+                    }
+                }
+            }
             if(looking)view.lookUntil=time+250;
             if(same&&time>view.time&&time<=view.lookUntil){
                 // Preserve deliberate native right-stick look, including its
@@ -901,6 +969,12 @@ HeadCameraSample HeadCamera::resolveLocked(uintptr_t camera,Pose nativePose,uint
     // gameplay heading; gravity and physical HMD pitch/roll supply the VR view.
     // A full native/activation rotation tilts the tracking space when turning.
     if(!spatialMenu||liveHandheldMenu){
+        const bool cabinAnchored=(controllers_.frontEnd||controllers_.cabinPlay)&&!controllers_.authoredCamera;
+        if(cabinAnchored&&!frontEndOriginActive_&&!spatialMenu){
+            frontEndOrigin_=uprightOrigin(sourceCamera);
+            frontEndPanel_=compose(nativeTrackedPose(frontEndOrigin_,head_,head_),Pose{{},{0,-.05f,-1.3f}});
+        }
+        frontEndOriginActive_=cabinAnchored;
         if(!controllers_.authoredCamera)
             nativePose=(controllers_.frontEnd||controllers_.cabinPlay)?frontEndOrigin_:uprightOrigin(nativePose);
         if(recenterPending_){
@@ -910,14 +984,14 @@ HeadCameraSample HeadCamera::resolveLocked(uintptr_t camera,Pose nativePose,uint
             snapTranslation_={};snapYaw_=controllers_.snapYaw;recenterPending_=false;rig_={};++activation_;activationCause_=10;
         }
     }
-    if(useRig&&!authoredScene&&spatialMenu&&nativeIdroidOpen_&&!nativeIdroidPaused_
+    if(useRig&&!authoredScene&&spatialMenu&&nativeIdroidOpen_
        &&controllers_.handheldMenus&&!rig_.camera&&lastView_.rigSequence
        &&lastView_.activation==activation_&&lastView_.playerOwner==result.playerOwner
        &&lastView_.controllers.referenceEpoch==controllers_.referenceEpoch
        &&lastView_.controllers.presentationEpoch==controllers_.presentationEpoch){
-        // Opening or reopening the handset clears rig_ before its next native
-        // skin publication. Stereo already rejects that unjoined frame, but
-        // accepting it here also overwrites the last valid hand/device anchor.
+        // Opening, reopening, or pausing a live handset for a native guide
+        // clears rig_ before its next skin publication. Using a panel-only
+        // sample here pairs the new grip with an old palm and no handset.
         // Preserve the accepted view until the new skin joins. Rig preparation
         // uses useRig=false, so it can still produce the frame that resumes us.
         // This is an expected generation handoff, not a mismatched pose.
@@ -979,7 +1053,7 @@ HeadCameraSample HeadCamera::resolveLocked(uintptr_t camera,Pose nativePose,uint
             result.anatomicalEyeModel=nativeEyeJoined?rootSample.eyeModel:0;
             auto& state=stabilizationState(this);
             const bool mountedOperator=controllers_.vehicleMounted||stationaryWeaponAction(controllers_.nativeActionId);
-            const bool anatomical=controllers_.fullBody&&!mountedOperator;
+            const bool anatomical=controllers_.anatomicalBodyCamera&&!mountedOperator;
             if(state.valid&&(state.anatomical!=anatomical
                 ||(anatomical&&rootSample.eyeModel&&state.anatomicalModel!=rootSample.eyeModel)))state={};
             float dt=0;
@@ -1112,11 +1186,11 @@ HeadCameraSample HeadCamera::resolveLocked(uintptr_t camera,Pose nativePose,uint
     }
     // FOX's camera-local forward/right candidates are +Z/-X. The explicit
     // 180-degree basis rotation keeps handedness intact; validate in live motion.
-    if(!frozenCamera&&(!spatialMenu||liveHandheldMenu)&&!controllers_.authoredCamera
+    const bool anchoredMenu=spatialMenu&&!liveHandheldMenu&&!walkingCabinMenu;
+    if(!frozenCamera&&!anchoredMenu&&!controllers_.authoredCamera
        &&!controllers_.cabinTransit&&!controllers_.vehicleMounted&&!stationaryWeaponAction(controllers_.nativeActionId))
         nativePose.position.y+=controllers_.playerHeightOffset;
-    if(controllers_.cabinTransit&&driverView_.valid&&driverView_.passenger
-       &&(!spatialMenu||liveHandheldMenu)){
+    if(walkingCabinMenu||(controllers_.cabinTransit&&driverView_.valid&&driverView_.passenger&&!anchoredMenu)){
         result.cabinBasePose=nativePose;result.cabinBaseTracked=true;
     }
     const Pose basis{{0,1,0,0},{}};
@@ -1133,12 +1207,11 @@ HeadCameraSample HeadCamera::resolveLocked(uintptr_t camera,Pose nativePose,uint
     // A live field handset shares the gameplay tracking origin. Using the
     // head pose captured at menu entry zeroes the current pitch/snap heading
     // and tilts the world when the player looks back up from the handset.
-    const bool anchoredMenu=spatialMenu&&!liveHandheldMenu;
     auto relative=compose(inverse(frozenCamera?cameraFreezeHead_:anchoredMenu?menuHead_:origin_),head_);
     relative.position=relative.position*units_;
     if(!anchoredMenu&&!frozenCamera&&controllers_.seatedMode&&!controllers_.authoredCamera)
         relative.position.y=(head_.position.y-seatedHeadY_)*units_;
-    if(!anchoredMenu&&!frozenCamera&&!controllers_.seatedMode&&controllers_.physicalFloorTracked&&controllers_.fullBody
+    if(!anchoredMenu&&!frozenCamera&&!controllers_.seatedMode&&controllers_.physicalFloorTracked&&controllers_.anatomicalBodyCamera
        &&!controllers_.frontEnd&&!controllers_.authoredCamera&&!controllers_.scriptedDemo
        &&!controllers_.cabinPlay&&!controllers_.cabinTransit&&!controllers_.vehicleMounted
        &&!stationaryWeaponAction(controllers_.nativeActionId)&&controllers_.playerPosture!=PlayerPosture::prone){
@@ -1155,13 +1228,23 @@ HeadCameraSample HeadCamera::resolveLocked(uintptr_t camera,Pose nativePose,uint
         // A world-space accumulator survives native smooth/vehicle yaw in the
         // old direction and leaves the player center behind the viewpoint.
         const auto offset=nativeDelta.position;
+        const float radius=std::hypot(offset.x,offset.z);
+        if(radius<pivotRadius_){
+            // The turn fixes the leaned eye in place. As the user physically
+            // returns, give back its pivot offset along the same inward path.
+            // At the calibrated center the accumulated correction is zero.
+            snapTranslation_=snapTranslation_*(radius/pivotRadius_);
+            pivotRadius_=radius;
+        }
         if(turn!=snapYaw_){
             const Quat previous{0,std::sin(snapYaw_*.5f),0,std::cos(snapYaw_*.5f)};
             // Turn around the current physical head, including a roomscale
             // lean. The snap must not orbit the head around the tracking origin.
             snapTranslation_=snapTranslation_+rotate(previous,offset)-rotate(rotation,offset);
+            pivotRadius_=radius;
             snapYaw_=turn;
         }
+        result.horizontalHeadTravel=rotate(nativePose.orientation,rotate(rotation,{offset.x,0,offset.z}));
         result.nativePose.position=nativePose.position+rotate(nativePose.orientation,rotate(rotation,offset)+snapTranslation_);
         result.nativePose.orientation=compose(Pose{rotation,{}},Pose{result.nativePose.orientation,{}}).orientation;
     }

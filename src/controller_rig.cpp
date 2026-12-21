@@ -1,4 +1,5 @@
 #include "mgs5vr/controller_rig.hpp"
+#include "mgs5vr/rig_descendants.hpp"
 #include "mgs5vr/idroid_rig.hpp"
 #include "mgs5vr/idroid_native_hold.hpp"
 #include "mgs5vr/idroid_effect_probe.hpp"
@@ -6,6 +7,7 @@
 #include "mgs5vr/cabin_walk.hpp"
 #include "mgs5vr/cabin_studio.hpp"
 #include "mgs5vr/arm_ik.hpp"
+#include "mgs5vr/field_gear.hpp"
 #include "mgs5vr/head_camera.hpp"
 #include "mgs5vr/native_cover.hpp"
 #include "mgs5vr/paused_rig.hpp"
@@ -32,6 +34,7 @@
 #include <sstream>
 #include <stdexcept>
 
+namespace mgs5vr {void refreshReloadAction(uintptr_t list,uint32_t index) noexcept;}
 namespace {
 using namespace mgs5vr;
 constexpr float fullBodyEyeErrorLimit=.02f;
@@ -112,6 +115,10 @@ std::atomic_bool enabled{};
 bool groundQueryVerified{};
 bool scopeQueryVerified{};
 bool scopePartsVerified{};
+std::atomic_uintptr_t reloadGunList{};
+std::atomic_uint32_t reloadGunIndex{};
+std::atomic_uint64_t reloadVisuals{};
+std::atomic_uint32_t reloadVisualStage{};
 std::atomic_uintptr_t magnifierOwnerInterface{};
 std::atomic_uint32_t magnifierOwnerIndex{};
 bool modelTransformVerified{};
@@ -207,8 +214,16 @@ using CabinGearSetter=void(*)(void*,uint32_t,const float*);
 CabinGearSetter originalCabinGearSetter{};
 struct CabinGearPublication {std::array<CabinGearHold,2> holds;uint64_t sampleTime{};};
 std::atomic<std::shared_ptr<const CabinGearPublication>> cabinGearPublication;
+struct FieldPullPublication {
+    CabinGearHold owner;
+    ReceiverPull pull;
+    Pose palm;
+    uint64_t sampleTime{};
+};
+std::atomic<std::shared_ptr<const FieldPullPublication>> fieldPullPublication;
 std::array<CabinGearHold,2> cabinGear;
 std::array<GearContact,2> cabinGearContact;
+std::array<uintptr_t,2> cabinGearCandidate{};
 std::atomic<uint8_t> cabinGearMask{};
 std::atomic<uint8_t> cabinGearHaptics{};
 std::atomic<uint64_t> cabinGearTime{};
@@ -225,6 +240,165 @@ bool cabinGearIdentity(const CabinGearHold& held){
         &&get<uintptr_t>(held.model)==base+0x20f4d90&&get<uint64_t>(held.model+0x120)==held.code
         &&get<uintptr_t>(base+0x233ad90+0x38)==base+0xd495c0;
 }
+bool canPresentStowedIdroid(uintptr_t service){
+    const auto items=get<uintptr_t>(service+0x190);
+    if(get<uintptr_t>(items)!=base+0x22e2970)return false;
+    uint32_t count{};
+    if(!read(items+0x50,count)||count>256)return false;
+    const auto models=get<uintptr_t>(items+0x58);
+    if(count&&!models)return false;
+    for(uint32_t i=0;i<count;++i){
+        const auto model=get<uintptr_t>(models+i*sizeof(uintptr_t));
+        if(model&&get<uint64_t>(model+0x120)==0x84a3472eb6970ed4ull&&get<uint32_t>(model+0x1a4)==0)
+            return false;
+    }
+    return true;
+}
+uintptr_t checkedModel(uintptr_t list,uint32_t index){
+    if(get<uintptr_t>(list)!=base+0x22e2970)return 0;
+    const auto count=get<uint32_t>(list+0x50);
+    const auto array=get<uintptr_t>(list+0x58);
+    if(index>=count||count>128||!array)return 0;
+    const auto model=get<uintptr_t>(array+index*sizeof(uintptr_t));
+    if(get<uintptr_t>(model)!=base+0x20f4d90||!get<uint16_t>(model+0xf8)
+       ||get<uint32_t>(get<uintptr_t>(model+0xe8))!=0xf08b256e)return 0;
+    return model;
+}
+struct RailLight {Pose socket;bool hidden;};
+std::optional<RailLight> holsteredLight(const CabinGearHold& gun){
+    // A customization list can retain a model after the slot is empty.
+    // Require the assembly resolver and the fitted rail transform as well.
+    if(gun.code!=geistReceiver||!scopePartsVerified||gun.assembly>=6
+       ||get<uintptr_t>(base+0x233ad90+0x10)!=base+0xd45930)return {};
+    const auto lights=get<uintptr_t>(gun.custom+0x78);
+    const auto transforms=get<uintptr_t>(gun.custom+0x40);
+    if(!lights||!transforms)return {};
+    constexpr uint32_t part=8;
+    uint32_t index{};
+    using Resolve=uintptr_t(*)(void*,uint32_t,uint32_t,uint32_t*);
+    const auto resolve=reinterpret_cast<Resolve>(base+0xd45930);
+    if(resolve(reinterpret_cast<void*>(gun.custom),gun.assembly,part,&index)!=lights
+       ||index!=4*gun.assembly+2)return {};
+    const auto lamp=checkedModel(lights,index);
+    std::array<float,16> matrix{};uint32_t mask{};
+    if(!lamp||get<uint64_t>(lamp+0x120)!=lightFL01||!read(lamp+0x1a4,mask)
+       ||!read(transforms+gun.assembly*0x2c0ull+(part-1)*64ull,matrix))return {};
+    const auto rail=nativeAffinePose(matrix);
+    if(!rail||std::abs(rail->orientation.w)<.99999f)return {};
+    const auto delta=rail->position-Vec3{0,.014f,.073f};
+    if(dot(delta,delta)>.001f*.001f||!cabinGearIdentity(gun)||checkedModel(lights,index)!=lamp)return {};
+    return RailLight{*rail,mask==0xffffffffu};
+}
+struct ReloadAssembly {
+    ReloadIdentity id;
+    uintptr_t guns,magazines;
+    Pose socket;
+    uint32_t part;
+};
+// Ordinary guns require the primary magazine. SS00/01 have no main feed.
+// Resolve their sole barrel from this assembly, never an adjacent mag slot.
+std::optional<ReloadAssembly> fittedFeed(uintptr_t component,unsigned assembly,uint32_t resource){
+    if(!scopePartsVerified||assembly>=6)return {};
+    const auto service=get<uintptr_t>(component+0x60);
+    if(get<uintptr_t>(service)!=base+0x234b840)return {};
+    const auto custom=get<uintptr_t>(service+0xf0);
+    if(get<uintptr_t>(custom)!=base+0x233ad90||get<uintptr_t>(base+0x233ad90+0x10)!=base+0xd45930)return {};
+    const auto guns=get<uintptr_t>(custom+0x58),magazines=get<uintptr_t>(custom+0x80);
+    const auto receiver=checkedModel(guns,assembly);
+    if(!receiver)return {};
+    ReloadIdentity id{resource,get<uint64_t>(receiver+0x120),0,receiver};
+    if(!findReceiver(id.receiver))return {};
+    const bool launcher=standaloneLauncher(id.receiver);
+    if(!launcher){
+        id.ammoModel=checkedModel(magazines,assembly*3);
+        if(!id.ammoModel)return {};
+        id.ammo=get<uint64_t>(id.ammoModel+0x120);
+        if(!findAmmo(id.ammo))return {};
+    }else if(!resource)return {};
+    using Resolve=uintptr_t(*)(void*,uint32_t,uint32_t,uint32_t*);
+    const auto resolve=reinterpret_cast<Resolve>(base+0xd45930);
+    const auto transforms=get<uintptr_t>(custom+0x40);
+    if(!transforms)return {};
+    for(uint32_t part=1;part<=11;++part){
+        uint32_t index{};
+        const auto list=resolve(reinterpret_cast<void*>(custom),assembly,part,&index);
+        if(!launcher&&(list!=magazines||index!=assembly*3))continue;
+        const auto partModel=checkedModel(list,index);
+        if(!partModel)continue;
+        const auto code=get<uint64_t>(partModel+0x120);
+        const auto* feed=launcher?findLauncherFeed(id.receiver,code):nullptr;
+        if(launcher&&!feed)continue;
+        if(!launcher&&(partModel!=id.ammoModel||code!=id.ammo))return {};
+        std::array<float,16> socket{};
+        if(!read(transforms+assembly*0x2c0ull+(part-1)*64ull,socket))return {};
+        auto attachment=nativeAffinePose(socket);
+        if(!attachment||get<uintptr_t>(service+0xf0)!=custom||get<uintptr_t>(component+0x60)!=service
+           ||checkedModel(guns,assembly)!=receiver||get<uint64_t>(receiver+0x120)!=id.receiver
+           ||checkedModel(list,index)!=partModel||get<uint64_t>(partModel+0x120)!=code)return {};
+        if(feed){
+            attachment=launcherSocket(*feed,*attachment);
+            if(!attachment)return {};
+            id.barrelModel=partModel;id.barrel=code;id.ammo=feed->ammo;
+        }
+        return ReloadAssembly{id,guns,launcher?0:magazines,*attachment,part};
+    }
+    return {};
+}
+void sampleMountedReceivers(HeadCameraSample& frame,uintptr_t character,std::optional<Pose> holster){
+    const auto component=frame.weaponRig.component;
+    if(!frame.weaponRig.componentAccepted||!frame.weaponRig.instanceIndexMatched)return;
+    const auto service=get<uintptr_t>(component+0x60);
+    if(get<uintptr_t>(service)!=base+0x234b840)return;
+    const auto custom=get<uintptr_t>(service+0xf0);
+    if(get<uintptr_t>(custom)!=base+0x233ad90)return;
+    const auto interface=get<uintptr_t>(custom+0x58);
+    if(get<uintptr_t>(interface)!=base+0x22e2970)return;
+    const auto models=get<uintptr_t>(interface+0x58);
+    const auto count=std::min(get<uint32_t>(interface+0x50),6u);
+    constexpr std::array equipment{871u,873u,875u,872u,874u,876u};
+    const auto active=(frame.weaponRig.resourceHandle>>5)&0x7ffu;
+    for(unsigned i=0;i<count;++i){
+        if(frame.controllers.fieldWeapons[i%3]!=equipment[i])continue;
+        const bool ready=equipment[i]==active&&(frame.controllers.weaponReady||(frame.weaponRig.mode&0x04000000u));
+        const auto model=get<uintptr_t>(models+i*sizeof(uintptr_t));
+        uint32_t mask{};
+        if(!model||!read(model+0x1a4,mask))continue;
+        CabinGearHold item{frame.playerOwner,character,custom,interface,model,get<uint64_t>(model+0x120),
+                           frame.activation,frame.controllers.referenceEpoch,i};
+        if(!item.code||!cabinGearIdentity(item))continue;
+        if(i%3==2&&holster&&sidearmProfile(item.code)){
+            frame.sidearmHolster=holster;
+            frame.sidearmCode=item.code;
+            const auto light=holsteredLight(item);
+            frame.sidearmLightChannel=light.has_value();
+            if(!ready&&mask==0xffffffffu){
+                const auto fitted=fitSidearm(*holster,item.code);
+                auto& mount=frame.mountedReceivers[i];
+                mount={fitted.grip,model,equipment[i],DrawSlot::sidearm,true,item.code};
+                frame.sidearmReceiver=fitted.receiver;
+                const auto& pull=frame.controllers.receiverPull;
+                if(pull&&frame.renderedPalmTracked[1]&&frame.controllers.hands[1].gripTracked)
+                    frame.sidearmReceiver=carriedSidearm(*pull,mount,frame.renderedPalms[1]).value_or(fitted.receiver);
+                if(light&&light->hidden)frame.sidearmLight=compose(*frame.sidearmReceiver,light->socket);
+                const auto attachment=fittedFeed(component,i,0);
+                if(attachment&&attachment->id.gunModel==model&&attachment->id.receiver==item.code
+                   &&get<uint32_t>(attachment->id.ammoModel+0x1a4)==0xffffffffu){
+                    const auto* ammo=findAmmo(attachment->id.ammo);
+                    if(ammo&&(ammo->feed==Feed::magazine||ammo->feed==Feed::drum)){
+                        frame.sidearmAmmoCode=ammo->code;
+                        frame.sidearmMagazine=compose(*frame.sidearmReceiver,attachment->socket);
+                    }
+                }
+            }
+        }
+        if(ready||mask!=0)continue;
+        const auto root=nativeAffinePose(get<std::array<float,16>>(model+0x40));
+        if(!root)continue;
+        const auto offset=root->position-frame.drawReference->position;
+        if(dot(offset,offset)>1.f)continue;
+        frame.mountedReceivers[i]={*root,model,equipment[i],static_cast<DrawSlot>(i%3),false,item.code};
+    }
+}
 void placeCabinGear(const CabinGearHold& held,Pose pose){
     if(!valid(pose)||!cabinGearIdentity(held))return;
     const auto x=rotate(pose.orientation,{1,0,0}),y=rotate(pose.orientation,{0,1,0}),z=rotate(pose.orientation,{0,0,1});
@@ -238,6 +412,18 @@ void setCabinGearRoot(void* custom,uint32_t assembly,const float* incoming){
     // acquired from this equipment callback and no animation work is invoked.
     const auto publication=cabinGearPublication.load();
     const auto now=steadyMilliseconds();
+    const auto field=fieldPullPublication.load();
+    if(enabled.load()&&field&&now>=field->sampleTime&&now-field->sampleTime<=100
+       &&field->owner.custom==reinterpret_cast<uintptr_t>(custom)&&field->owner.assembly==assembly
+       &&cabinGearIdentity(field->owner)){
+        std::array<float,16> matrix{};
+        if(read(reinterpret_cast<uintptr_t>(incoming),matrix)){
+            const auto requested=nativeAffinePose(matrix);
+            if(requested)if(const auto moved=pulledReceiver(field->pull,field->palm,*requested,now)){
+                placeCabinGear(field->owner,*moved);return;
+            }
+        }
+    }
     if(enabled.load()&&publication&&now>=publication->sampleTime&&now-publication->sampleTime<=150){
         for(const auto& held:publication->holds){
             if(held.custom!=reinterpret_cast<uintptr_t>(custom)||held.assembly!=assembly||!cabinGearIdentity(held))continue;
@@ -252,6 +438,10 @@ void setCabinGearRoot(void* custom,uint32_t assembly,const float* incoming){
         }
     }
     originalCabinGearSetter(custom,assembly,incoming);
+    // The receiver can also be published directly by the assembly setter.
+    // Both routes require the same completed rig and exact bind transform.
+    if(reloadGunList.load(std::memory_order_relaxed)&&assembly==reloadGunIndex.load(std::memory_order_relaxed))
+        refreshReloadAction(get<uintptr_t>(reinterpret_cast<uintptr_t>(custom)+0x58),assembly);
 }
 void returnCabinGear(CabinGearHold& held){
     if(cabinGearIdentity(held)){
@@ -285,10 +475,10 @@ void updateCabinGear(const HeadCameraSample* frame){
         const bool squeeze=available&&frame->controllers.hands[side].squeeze>.5f;
         if(held.model&&(!squeeze||held.activation!=frame->activation||held.reference!=frame->controllers.referenceEpoch
             ||!cabinGearIdentity(held)))returnCabinGear(held);
-        if(!available){cabinGearContact[side].update(0,false,false,false,false,now);continue;}
+        if(!available){cabinGearCandidate[side]=0;cabinGearContact[side].update(0,false,false,false,false,now);continue;}
         const auto palm=frame->renderedPalms[side];
         if(!held.model){
-            CabinGearHold candidate{};float nearest=frame->controllers.supportGripRadius;
+            CabinGearHold candidate{},previous{};float nearest=frame->controllers.supportGripRadius;
             const auto owner=frame->playerOwner,character=get<uintptr_t>(owner+0x370);
             const auto component=get<uintptr_t>(character+0x80),service=get<uintptr_t>(component+0x60),custom=get<uintptr_t>(service+0xf0);
             const auto interface=get<uintptr_t>(custom+0x58);
@@ -303,14 +493,20 @@ void updateCabinGear(const HeadCameraSample* frame){
                     if(!cabinGearIdentity(item))continue;
                     const auto root=nativeAffinePose(get<std::array<float,16>>(model+0x40));if(!root)continue;
                     const auto delta=root->position-palm.position;const float distance=std::sqrt(dot(delta,delta));
+                    if(model==cabinGearCandidate[side]&&distance<=std::max(frame->controllers.supportGripRadius,.15f)){
+                        item.parked=*root;previous=item;
+                    }
                     // Identity/hidden roots cannot become a phantom cabin weapon.
                     if(distance<nearest){nearest=distance;item.parked=*root;candidate=item;}
                 }
             }
-            const auto contact=cabinGearContact[side].update(candidate.model, candidate.model!=0,
-                candidate.model!=0,candidate.model!=0,squeeze,now);
+            const bool touching=candidate.model!=0;
+            const auto& active=touching?candidate:previous;
+            const bool withinReach=active.model!=0;
+            const auto contact=cabinGearContact[side].update(active.model,withinReach,touching,withinReach,squeeze,now);
+            cabinGearCandidate[side]=contact.item;
             if(contact.pulse)cabinGearHaptics.fetch_or(uint8_t(1u<<side));
-            if(contact.grab&&candidate.model){held=candidate;held.inPalm=compose(inverse(palm),held.parked);
+            if(contact.grab&&active.model){held=active;held.inPalm=compose(inverse(palm),held.parked);
                 log("Cabin native weapon acquired assembly="+std::to_string(held.assembly)+" hand="+std::to_string(side));}
         }
         if(held.model){held.last=compose(palm,held.inPalm);
@@ -324,6 +520,29 @@ void updateCabinGear(const HeadCameraSample* frame){
     cabinGearTime.store(now);cabinGearMask.store(mask);
     if(mask)cabinGearPublication.store(std::make_shared<const CabinGearPublication>(CabinGearPublication{cabinGear,now}));
     else cabinGearPublication.store({});
+}
+void sampleReload(HeadCameraSample& frame,Pose wrist,Pose gunInWrist,Vec3 barrelInGrip,Pose palm,
+                  const std::optional<ReloadAssembly>& handoff){
+    auto& w=frame.weaponRig;
+    const unsigned equipped=(w.resourceHandle>>5)&0x7ffu;
+    const auto assembly=nativeCustomWeaponAssembly(equipped);
+    if(!assembly||(!w.muzzleSolved&&!handoff)||!frame.drawReference
+       ||frame.controllers.fieldWeapons[*assembly%3]!=equipped)return;
+    const auto attachment=handoff?handoff:fittedFeed(w.component,*assembly,w.resourceHandle);
+    if(!attachment||get<uint32_t>(w.state+0x240)!=w.resourceHandle)return;
+    const auto& rounds=attachment->id.barrel?frame.controllers.launcherRounds:frame.controllers.fieldRounds;
+    if(rounds[*assembly%3]<0)return;
+    auto fitted=fitReload(attachment->id,*frame.drawReference,compose(wrist,gunInWrist),
+                          attachment->socket,palm,frame.controllers.reload);
+    if(!fitted)return;
+    fitted->gunInWrist=gunInWrist;
+    fitted->barrelInGrip=barrelInGrip;
+    if(handoff&&(!frame.controllers.submittedMagazine
+        ||!holdSeatedMagazine(*fitted,*frame.controllers.submittedMagazine)))return;
+    frame.reloadRig=std::make_shared<const ReloadRig>(*fitted);
+    w.reloadPart=attachment->part;w.reloadGunList=attachment->guns;w.reloadAmmoList=attachment->magazines;
+    w.reloadVisualUpdates=reloadVisuals.load(std::memory_order_relaxed);
+    w.reloadVisualStage=reloadVisualStage.load(std::memory_order_relaxed);
 }
 struct AssembledSight {
     Pose center{},magnifier{};
@@ -428,10 +647,23 @@ uint32_t refreshPausedArmParts(const PausedSkin& body,uintptr_t character){
         const auto partRoot=nativeAffinePose(root);if(!partRoot)continue;
         const auto delta=partRoot->position-bodyRoot->position;
         const auto a=partRoot->orientation,b=bodyRoot->orientation;
-        if(dot(delta,delta)>.001f*.001f||std::abs(a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w)<.99999f)continue;
+        const bool sameRoot=dot(delta,delta)<=.001f*.001f&&std::abs(a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w)>=.99999f;
         const auto matrices=get<uintptr_t>(model+0xe0),names=get<uintptr_t>(model+0xe8),parents=get<uintptr_t>(model+0xf0);
         const auto resource=get<uint64_t>(model+0x120);
         if(!matrices||!names||!parents)continue;
+        if(boneCount==1&&get<uint32_t>(names)==leftForearm){
+            // Record a new shell once. A single joint by itself is never
+            // enough to authorize a write to an unknown equipment model.
+            static uint64_t reportedShell{};
+            if(reportedShell!=resource){
+                reportedShell=resource;
+                std::ostringstream message;
+                message<<"Owned arm shell resource="<<std::hex<<resource<<std::dec
+                       <<" parent="<<get<int32_t>(parents)<<" matching_root="<<sameRoot;
+                log(message.str());
+            }
+        }
+        if(!sameRoot)continue;
         auto cached=std::find_if(pausedParts.begin(),pausedParts.end(),[&](const auto& p){return p.model==model;});
         if(cached==pausedParts.end())cached=std::find_if(pausedParts.begin(),pausedParts.end(),[](const auto& p){return !p.model;});
         if(cached==pausedParts.end())continue;
@@ -692,7 +924,7 @@ bool apply(void* context,void* binding,PoseRestore& restore){
         return false;
     }
     if(!frame.applied||frame.playerOwner!=owner||frame.controllers.avatarEditor
-       ||(frame.controllers.frontEnd&&!frame.controllers.openingSelector&&!frame.controllers.cabinPlay))return false;
+       ||(frame.controllers.frontEnd&&!frame.controllers.needsCabinAnchor()))return false;
     const bool vehicleWeaponReady=vehicleWeaponAcknowledged(frame,now);
     probe.stage=4;
     if(vehicleWeaponScope(frame)&&!vehicleWeaponReady)
@@ -702,7 +934,6 @@ bool apply(void* context,void* binding,PoseRestore& restore){
     // right controller must not publish an unshifted camera for one frame and
     // snap back to the walking offset when its tracking returns.
     publishNativeCabinBounds(frame);
-    const bool rocketIdroid=frame.rocketArmGuidance&&!frame.menuOpen;
     const auto idroidMount=frame.menuIdroid?nativeIdroidMount(driver):std::nullopt;
     const bool idroidHeld=(frame.menuOpen&&frame.menuIdroid)&&frame.controllers.handheldMenus
         &&!frame.controllers.handheldIdroidStowed
@@ -758,10 +989,28 @@ bool apply(void* context,void* binding,PoseRestore& restore){
     std::array<bool,2> propHands{};
     if(const auto& studio=frame.controllers.studio;studio&&studio->available){
         for(size_t side=0;side<2;++side){
+            if(studio->pullingMask&(1u<<side))continue;
             propHands[side]=studio->cameraHand==static_cast<int>(side)||studio->markerHand==static_cast<int>(side)
                 ||std::any_of(studio->papers.begin(),studio->papers.end(),[&](const auto& paper){return paper.hand==static_cast<int>(side);});
             if(studio->cameraHand==static_cast<int>(side))propInputPalms[side]=studioCameraPalmTransition(
                 frame.controllers.hands[side].grip,studio->camera,side,studio->cameraGripBlend);
+            for(const auto& paper:studio->papers)if(paper.hand==static_cast<int>(side)){
+                const auto sheet=paper.field?paper.fieldPose:compose(studio->roomTracking,paper.pose);
+                propInputPalms[side]=studioPaperPalmTransition(frame.controllers.hands[side].grip,sheet,
+                    paper.photo!=0,side,studio->paperGripBlend[side]);
+                break;
+            }
+        }
+    }
+    if(frame.controllers.openingPropsActive){
+        auto& bench=frame.controllers.openingBench;
+        for(const auto& tape:bench.tapes){
+            if(tape.hand<0||tape.hand>1||tape.state==CabinTapeState::pulling)continue;
+            const size_t side=static_cast<size_t>(tape.hand);
+            auto& grip=bench.grips[side];
+            grip.palmInGrip=studioTapePalmInGrip(grip,side,frame.sampleTime);
+            propInputPalms[side]=compose(frame.controllers.hands[side].grip,grip.palmInGrip);
+            propHands[side]=true;
         }
     }
     std::array<Pose,2> grips{};
@@ -797,14 +1046,24 @@ bool apply(void* context,void* binding,PoseRestore& restore){
         if(const auto surface=headClearanceSurface(target.position,eyesInModel[0],eyesInModel[1],.14f)){
             target.position=*outsideArmSurface(target.position,*surface);++headContacts;
         }
-        if(const auto surface=modelSurface(target.position,.055f))
+        bool nearCabinSlot=false;
+        if(frame.controllers.openingPropsActive&&frame.controllers.openingWorldAnchored){
+            const auto worldPos=compose(*root,Pose{{},target.position}).position;
+            const auto slotWorld=compose(frame.controllers.openingWorldOrigin,frame.controllers.openingLayout.slot).position;
+            const auto delta=worldPos-slotWorld;
+            nearCabinSlot=dot(delta,delta)<.24f*.24f;
+        }
+        if(!nearCabinSlot)if(const auto surface=modelSurface(target.position,.055f))
             if(const auto point=outsideArmSurface(target.position,*surface)){
                 if(dot(*point-target.position,*point-target.position)>1e-8f)++groundContacts;
                 target.position=*point;
             }
         return target;
     };
-    const auto groundedArm=[&](const ArmPose& animated,Pose target,Vec3 hint,const ArmBasis& basis){
+    const auto trackedBody=frame.controllers.trackedUpperBody
+        ?std::optional{frame.controllers.trackedUpperBody->inSpace(compose(rootInverse,
+            nativeTrackedPose(frame.nativePose,frame.headPose,{})))}:std::nullopt;
+    const auto solveGroundedArm=[&](const ArmPose& animated,Pose target,Vec3 hint,const ArmBasis& basis){
         if(probe.enabled){probe.arm=animated;probe.target=target;probe.hint=hint;probe.basis=basis;probe.eye=eyeInModel;probe.armFailure=0;}
         auto solution=solveArm(animated,target,hint,&basis);
         if(probe.enabled&&!solution)probe.armFailure=1;
@@ -967,6 +1226,9 @@ bool apply(void* context,void* binding,PoseRestore& restore){
         frame.driverWheelTracked=valid(frame.driverWheelGrips[0])&&valid(frame.driverWheelGrips[1]);
         frame.driverWheelHeld=wheel.gripped;frame.driverWheelHands=wheel.hands;frame.driverWheelAxis=wheel.axis;
     }
+    bool placedHipMount=false;
+    float hipLook{};
+    std::optional<Vec3> untrackedHip;
     {
         // The arm meshes also carry spine and clavicle weights. Reposition
         // the whole upper body with one rigid transform: independent shoulder
@@ -978,7 +1240,7 @@ bool apply(void* context,void* binding,PoseRestore& restore){
             forward=rotate(nativeCamera.orientation,{0,0,1});
         const float yaw=std::atan2(forward.x,forward.z);
         Quat torso{0,std::sin(yaw*.5f),0,std::cos(yaw*.5f)};
-        const auto travelMode=nativeTravelMode();
+        const auto travelMode=nativeTravelMode(frame.controllers.nativeActionId);
         const bool mountedBody=travelMode==TravelMode::horse||frame.controllers.vehicleMounted||frame.controllers.cabinTransit
             ||stationaryWeaponAction(frame.controllers.nativeActionId);
         const bool onFootBody=travelMode==TravelMode::onFoot
@@ -1005,8 +1267,13 @@ bool apply(void* context,void* binding,PoseRestore& restore){
                 // Use the primary tracked aim's heading in the same frame.
                 handHeading=trackedTorsoHeading(frame.nativePose,compose(*root,Pose{{},midpoint}).position,aim.orientation);
             }
+            // Looking over a hip to inspect gear is neck motion. With only
+            // head and hands available, rotating the pelvis toward that gaze
+            // moves the holster away as fast as the player tries to see it.
+            const bool lookingAtBody=frame.controllers.nativePostureIk&&onFootBody&&!mountedBody&&!frame.controllers.cabinPlay
+                &&rotate(frame.nativePose.orientation,{0,0,1}).y<-.25f;
             const auto heading=bodyHeading.update(frame.locomotionHeading,frame.nativePose.orientation,
-                frame.controllers.playerPosture==PlayerPosture::prone,frame.sampleTime,continuity,handHeading);
+                frame.controllers.playerPosture==PlayerPosture::prone,frame.sampleTime,continuity,handHeading,!lookingAtBody);
             if(heading)torso=*heading;
         }else bodyHeading.reset();
         const auto chest=bone(q,p,2);
@@ -1014,12 +1281,14 @@ bool apply(void* context,void* binding,PoseRestore& restore){
         const auto shoulderCenter=(bone(q,p,6).position+bone(q,p,10).position)*.5f;
         auto uprightHead=compose(inverse(*root),Pose{torso,frame.nativePose.position});
         const auto fallbackUprightHead=uprightHead;
-        bool fullBody=frame.controllers.fullBody&&nativeHead.has_value()&&frame.anatomicalEyeModel==model
+        const bool fitBody=trackedBody||(frame.controllers.fullBody&&frame.controllers.nativePostureIk
+            &&frame.controllers.presentationFocused&&onFootBody&&!mountedBody);
+        bool fullBody=fitBody&&nativeHead.has_value()&&frame.anatomicalEyeModel==model
             &&!frame.controllers.frontEnd&&!frame.controllers.authoredCamera
             &&(frame.controllers.cabinPlay||onFootBody||mountedBody)&&parent[0]==-1&&parent[1]==0&&parent[2]==1&&parent[3]==2&&parent[4]==3
             &&parent[13]==0&&parent[14]==13&&parent[15]==14&&parent[16]==15
             &&parent[17]==0&&parent[18]==17&&parent[19]==18&&parent[20]==19;
-        if(frame.controllers.fullBody&&nativeHead&&frame.anatomicalEyeModel!=model)frame.body.rejection=1;
+        if(fitBody&&nativeHead&&frame.anatomicalEyeModel!=model)frame.body.rejection=1;
         // Prone uses BodyHeadingState's locomotion heading too: it includes
         // native smooth turning and VR snap yaw, but excludes HMD neck look.
         // Restoring the original skin heading here stranded the crawl body
@@ -1029,6 +1298,7 @@ bool apply(void* context,void* binding,PoseRestore& restore){
         auto torsoDelta=nativeHead?fullBodyPlacement(chest,bone(originalQ,originalP,4),uprightHead)
             :upperBodyPlacement(chest,shoulderCenter,uprightHead);
         if(!torsoDelta)return false;
+        std::optional<std::array<Pose,2>> fieldFeet;
         if(fullBody&&!mountedBody){
             // A tracked turn belongs to the complete visible actor. Turning
             // only the chest leaves the native legs facing the opposite way
@@ -1038,6 +1308,20 @@ bool apply(void* context,void* binding,PoseRestore& restore){
             // turn, then asks a nearly straight spine to recover that orbit.
             // Native actor/collision and authored gait lengths stay untouched.
             for(size_t i=0;i<count;++i)replace(q,p,i,compose(*torsoDelta,bone(originalQ,originalP,i)));
+            const auto stance=frame.controllers.playerPosture;
+            if(frame.controllers.nativePostureIk&&travelMode==TravelMode::onFoot
+               &&!frame.controllers.cabinPlay&&(stance==PlayerPosture::standing||stance==PlayerPosture::crouched)){
+                const auto up=rotate(rootInverse.orientation,{0,1,0});
+                const auto pelvis=bone(q,p,0).position;
+                const auto headTravel=rotate(rootInverse.orientation,frame.horizontalHeadTravel);
+                const std::array legs{ArmPose{bone(q,p,13),bone(q,p,14),bone(q,p,15)},
+                                      ArmPose{bone(q,p,17),bone(q,p,18),bone(q,p,19)}};
+                if(const auto fit=fieldPostureAtEye(pelvis,uprightHead.position,up,stance==PlayerPosture::crouched,legs,headTravel)){
+                    fieldFeet=std::array{bone(q,p,15),bone(q,p,19)};
+                    for(auto& foot:*fieldFeet)foot.position=foot.position+fit->footShift;
+                    for(size_t i=0;i<count;++i)replace(q,p,i,compose(fit->body,bone(q,p,i)));
+                }
+            }
             // Solve only contact residuals after the complete native posture
             // has acquired the viewer heading and the exact anatomical eye.
             torsoDelta=fullBodyPlacement(bone(q,p,2),bone(q,p,4),uprightHead);
@@ -1067,9 +1351,12 @@ bool apply(void* context,void* binding,PoseRestore& restore){
         const auto fitFullBody=[&](){
             const auto neck=bone(q,p,3);
             const ArmPose nativeSpine{bone(q,p,1),bone(q,p,2),neck};
-            const std::array<Pose,2> placedFeet{bone(q,p,15),bone(q,p,19)};
+            const auto fitSpine=[&](const ArmPose& spine,Pose target){
+                return solveSpine(spine,target,chestFloor?&*chestFloor:nullptr,trackedBody?&*trackedBody:nullptr);
+            };
+            const auto placedFeet=fieldFeet.value_or(std::array{bone(q,p,15),bone(q,p,19)});
             auto neckTarget=compose(*torsoDelta,neck);
-            auto spine=solveSpine(nativeSpine,neckTarget,chestFloor?&*chestFloor:nullptr);
+            auto spine=fitSpine(nativeSpine,neckTarget);
             Vec3 pelvisShift{};
             if(!mountedBody&&!frame.controllers.cabinPlay
                &&(frame.controllers.playerPosture==PlayerPosture::standing
@@ -1090,11 +1377,19 @@ bool apply(void* context,void* binding,PoseRestore& restore){
                 // its feet remain at placedFeet for the existing leg solve.
                 if(distance>.001f&&advance<=.12f){
                     const Pose shift{{},ray*(advance/distance)};
-                    const auto fitted=solveSpine({compose(shift,nativeSpine.shoulder),
-                        compose(shift,nativeSpine.elbow),compose(shift,nativeSpine.wrist)},
-                        neutralNeck,chestFloor?&*chestFloor:nullptr);
+                    const ArmPose placedSpine{compose(shift,nativeSpine.shoulder),
+                        compose(shift,nativeSpine.elbow),compose(shift,nativeSpine.wrist)};
+                    const auto gaze=rotate(rootInverse.orientation,rotate(frame.nativePose.orientation,{0,0,1}));
+                    const auto lean=rotate(rootInverse.orientation,frame.horizontalHeadTravel);
+                    auto target=articulatedFieldNeck(neutralNeck,uprightHead,placedSpine.shoulder.position,
+                        reach+.002f,gaze,lean,trackedBody?&*trackedBody:nullptr);
+                    auto fitted=fitSpine(placedSpine,target);
+                    if(!fitted||fitted->reachClamped){
+                        target=neutralNeck;
+                        fitted=fitSpine(placedSpine,target);
+                    }
                     if(fitted&&!fitted->reachClamped){
-                        spine=fitted;neckTarget=neutralNeck;pelvisShift=shift.position;
+                        spine=fitted;neckTarget=target;pelvisShift=shift.position;
                         for(size_t i=0;i<count;++i){auto placed=bone(q,p,i);placed.position=placed.position+pelvisShift;replace(q,p,i,placed);}
                     }
                 }
@@ -1110,8 +1405,8 @@ bool apply(void* context,void* binding,PoseRestore& restore){
                     const auto direction=rotate(rootInverse.orientation,{toward.x/distance,0,toward.z/distance});
                     const auto fit=[&](float amount){
                         const Pose translation{{},direction*amount};
-                        return solveSpine({compose(translation,nativeSpine.shoulder),compose(translation,nativeSpine.elbow),
-                            compose(translation,nativeSpine.wrist)},neckTarget,&*chestFloor);
+                        return fitSpine({compose(translation,nativeSpine.shoulder),compose(translation,nativeSpine.elbow),
+                            compose(translation,nativeSpine.wrist)},neckTarget);
                     };
                     float low=0,high=.12f;
                     spine=fit(high);
@@ -1125,6 +1420,10 @@ bool apply(void* context,void* binding,PoseRestore& restore){
                     }
                 }
             }
+            // Both tracking modes use the solved anatomical neck/head chain.
+            // The stereo cameras own the full HMD rotation. Applying it again
+            // to the hidden skull and translating the body to recover the
+            // eye midpoint raised a stationary waist 176 mm on a down-look.
             std::array<Pose,2> footContacts=placedFeet;
             std::array<std::optional<ArmSurface>,2> footSurfaces;
             if(!mountedBody){
@@ -1178,9 +1477,9 @@ bool apply(void* context,void* binding,PoseRestore& restore){
                     compose(shiftBefore,nativeSpine.elbow),compose(shiftBefore,nativeSpine.wrist)};
                 if(const auto correction=groundedPelvisShift(placedSpine,neckTarget,legs,footContacts)){
                     const Pose shift{{},*correction};
-                    const auto fitted=solveSpine({compose(shift,placedSpine.shoulder),
+                    const auto fitted=fitSpine({compose(shift,placedSpine.shoulder),
                         compose(shift,placedSpine.elbow),compose(shift,placedSpine.wrist)},
-                        neckTarget,chestFloor?&*chestFloor:nullptr);
+                        neckTarget);
                     if(fitted&&!fitted->reachClamped){
                         spine=fitted;pelvisShift=pelvisShift+*correction;
                         for(size_t i=0;i<count;++i){auto placed=bone(q,p,i);placed.position=placed.position+*correction;replace(q,p,i,placed);}
@@ -1193,15 +1492,10 @@ bool apply(void* context,void* binding,PoseRestore& restore){
             *torsoDelta=compose(spine->pose.elbow,inverse(chest));
             const auto neckDelta=compose(spine->pose.wrist,inverse(bone(originalQ,originalP,3)));
             replace(q,p,1,spine->pose.shoulder);replace(q,p,2,spine->pose.elbow);replace(q,p,3,spine->pose.wrist);
-            for(size_t i=3;i<count;++i){
-                if(i==3)continue;
-                bool upper=false,head=false;
-                for(int32_t ancestor=parent[i];ancestor>=0;ancestor=parent[ancestor]){
-                    if(ancestor==3)head=true;
-                    if(ancestor==2){upper=true;break;}
-                }
-                if(upper)replace(q,p,i,compose(head?neckDelta:*torsoDelta,bone(originalQ,originalP,i)));
-            }
+            constexpr std::array<size_t,2> upperJoints{2,3};
+            rig::visitJointDescendants({parent.data(),count},upperJoints,[&](size_t i,size_t slot){
+                replace(q,p,i,compose(slot==1?neckDelta:*torsoDelta,bone(originalQ,originalP,i)));
+            });
             const auto fittedEye=compose(*root,compose(bone(q,p,4),Pose{{},nativeEyeFromHead}));
             const auto eyeError=fittedEye.position-frame.nativePose.position;
             frame.body.eyeError=eyeError;
@@ -1230,8 +1524,24 @@ bool apply(void* context,void* binding,PoseRestore& restore){
                 const auto& floor=footSurfaces[side];
                 std::optional<ArmSolution> leg;
                 if(floor&&frame.controllers.playerPosture!=PlayerPosture::prone){
-                    const auto grounded=solveGroundedLeg(native,contact);
-                    if(grounded){leg=grounded->leg;frame.body.legScale[side]=grounded->scale;}
+                    auto grounded=solveGroundedLeg(native,contact);
+                    if(grounded){
+                        const auto kneeCenter=grounded->leg.pose.elbow.position;
+                        // A folded leg can cross terrain while both feet are
+                        // clear. Sample the knee separately at low clearance.
+                        if(dot(kneeCenter-floor->point,floor->normal)<.19f){
+                            if(const auto kneeFloor=modelSurface(kneeCenter,.074f,true)){
+                                ++frame.body.floorQueries;
+                                if(dot(kneeCenter-kneeFloor->point,kneeFloor->normal)<kneeFloor->clearance){
+                                    const auto out=native.shoulder.position-bone(q,p,side?13:17).position;
+                                    if(const auto adjusted=solveGroundedLeg(native,contact,&*kneeFloor,out)){
+                                        grounded=adjusted;++frame.body.floorContacts;
+                                    }
+                                }
+                            }
+                        }
+                        leg=grounded->leg;frame.body.legScale[side]=grounded->scale;
+                    }
                 }else leg=solveArm(native,contact,native.elbow.position-native.shoulder.position);
                 frame.body.legCalibration=1.f;
                 if(!leg){frame.body.rejection=4;probe.bodyRejection=4;return false;}
@@ -1244,17 +1554,45 @@ bool apply(void* context,void* binding,PoseRestore& restore){
                 // descendants. Leaving them in the pre-IK palette tears the
                 // trouser mesh even when hip/knee/ankle lengths are correct.
                 // Transport each branch with its nearest solved joint.
-                for(size_t i=0;i<count;++i){
-                    if(i==hip||i==knee||i==ankle)continue;
-                    for(int32_t ancestor=parent[i];ancestor>=0;ancestor=parent[ancestor]){
-                        const auto joint=std::find(joints.begin(),joints.end(),static_cast<size_t>(ancestor));
-                        if(joint==joints.end())continue;
-                        replace(q,p,i,compose(deltas[static_cast<size_t>(joint-joints.begin())],bone(originalQ,originalP,i)));
-                        break;
-                    }
-                }
+                rig::visitJointDescendants({parent.data(),count},joints,[&](size_t i,size_t slot){
+                    replace(q,p,i,compose(deltas[slot],bone(originalQ,originalP,i)));
+                });
                 frame.body.feet[side]=compose(*root,leg->pose.wrist);
                 if(floor)frame.body.floorClearance[side]=dot(leg->pose.wrist.position-floor->point,floor->normal);
+            }
+            const auto stance=frame.controllers.playerPosture;
+            if(frame.controllers.fieldGear&&frame.controllers.fieldWeapons[2]&&!mountedBody&&!frame.controllers.cabinPlay
+               &&travelMode==TravelMode::onFoot&&!frame.menuOpen&&!frame.controllers.authoredCamera
+               &&(stance==PlayerPosture::standing||stance==PlayerPosture::crouched)){
+                const auto well=thighHolster(bone(q,p,13).position,bone(q,p,17).position,bone(q,p,18).position);
+                if(well){
+                    const auto collar=bone(q,p,2);
+                    const auto gaze=rotate(rootInverse.orientation,rotate(frame.nativePose.orientation,{0,0,1}));
+                    const auto grip=fitSidearm(*well).grip.position;
+                    const auto look=holsterView(collar,bone(q,p,3).position,bone(q,p,10).position,eyesInModel,
+                        gaze,grip,stance==PlayerPosture::crouched,trackedBody.has_value());
+                    hipLook=look.elbowBias;
+                    if(!trackedBody&&stance==PlayerPosture::crouched&&hipLook>0)untrackedHip=grip;
+                    if(std::abs(relativePose(collar,look.chest).orientation.w)<.999999f){
+                        const auto delta=compose(look.chest,inverse(collar));
+                        bool clear=true;
+                        for(const auto i:shoulders){
+                            const auto at=compose(delta,bone(q,p,i)).position;
+                            if(const auto ground=modelSurface(at,.09f))
+                                clear&=dot(at-ground->point,ground->normal)>=ground->clearance;
+                        }
+                        if(clear){
+                            // Transport the jacket, collar and both arm roots
+                            // together. Keep the neck branch and both legs.
+                            *torsoDelta=compose(look.chest,inverse(chest));
+                            replace(q,p,2,look.chest);
+                            rig::visitJointDescendants({parent.data(),count},upperJoints,[&](size_t i,size_t slot){
+                                if(!slot)replace(q,p,i,compose(*torsoDelta,bone(originalQ,originalP,i)));
+                            });
+                            frame.body.chest=compose(*root,look.chest);
+                        }
+                    }
+                }
             }
             return true;
         };
@@ -1271,6 +1609,15 @@ bool apply(void* context,void* binding,PoseRestore& restore){
             if(lift>0)torsoDelta->position=torsoDelta->position+rotate(rootInverse.orientation,{0,lift,0});
         }
         if(!fullBody)for(const size_t i:{1,2,5,6,7,8,9,10,11,12})replace(q,p,i,compose(*torsoDelta,bone(q,p,i)));
+        if(!fullBody&&frame.controllers.fieldGear&&onFootBody&&!mountedBody&&namesRead
+           &&count>53&&parent[53]==0&&boneNames[53]==0xec70c442){
+            const auto mount=compose(*torsoDelta,bone(originalQ,originalP,53));
+            const auto fromEye=compose(*root,mount).position-frame.nativePose.position;
+            if(valid(mount)&&dot(fromEye,fromEye)>.30f*.30f){
+                replace(q,p,53,mount);
+                placedHipMount=true;
+            }
+        }
         // Coco's stationary pelvis counter-pivot is a render-pose correction.
         // Never move the native actor/root, change collision, or apply it to
         // a horse, vehicle, menu, authored movie or prone player.
@@ -1282,29 +1629,52 @@ bool apply(void* context,void* binding,PoseRestore& restore){
             const StationaryBodyPose body{bone(originalQ,originalP,0).position,
                 bone(originalQ,originalP,13).position,bone(originalQ,originalP,17).position,
                 bone(originalQ,originalP,6).position,bone(originalQ,originalP,10).position,bone(originalQ,originalP,2)};
-            if(const auto lower=stationaryLowerBodyDelta(body,*torsoDelta))for(size_t i=0;i<count;++i){
-                if(i==1||i==53)continue;
-                bool lowerBone=i==0;
-                for(int32_t ancestor=parent[i];!lowerBone&&ancestor>=0;ancestor=parent[ancestor]){
-                    if(ancestor==1)break;
-                    if(ancestor==0)lowerBone=true;
-                }
-                if(lowerBone)replace(q,p,i,compose(*lower,bone(q,p,i)));
+            if(const auto lower=stationaryLowerBodyDelta(body,*torsoDelta)){
+                constexpr std::array<size_t,2> pelvisAndSpine{0,1};
+                replace(q,p,0,compose(*lower,bone(q,p,0)));
+                rig::visitJointDescendants({parent.data(),count},pelvisAndSpine,[&](size_t i,size_t slot){
+                    if(slot==0&&i!=53)replace(q,p,i,compose(*lower,bone(q,p,i)));
+                });
             }
         }
         for(size_t side=0;side<2;++side){
             // Stable down/out bias; a transient native crouch/reload bend must
             // not leave the elbow trapped above the head in later frames.
-            bendHistory[side]=rotate(inverse(*root).orientation,rotate(torso,{side?-.25f:.25f,-1.f,-.15f}));
+            const float open=side&&fullBody?hipLook:0.f;
+            bendHistory[side]=rotate(inverse(*root).orientation,
+                rotate(torso,{side?-.25f-.74f*open:.25f,-1.f+.63f*open,-.15f}));
         }
     }
+    const auto groundedArm=[&](size_t side,const ArmPose& animated,Pose target){
+        const auto hint=bendHistory[side];
+        if(trackedBody&&presentationGrips[side]&&!((wheel.hands|mountedAim.hands)&(1u<<side))){
+            const auto observed=trackedElbowHint(animated.shoulder.position,target.position,trackedBody->elbows[side],hint);
+            if(const auto solved=solveGroundedArm(animated,target,observed,armBasis[side]))return solved;
+        }
+        return solveGroundedArm(animated,target,hint,armBasis[side]);
+    };
     const auto fitClavicle=[&](size_t side,Pose target){
-        // Grounded prone shoulders and authored mounted contacts retain their
-        // existing constraints. The reproduced loss is in the full-body rig.
+        const bool prone=frame.controllers.playerPosture==PlayerPosture::prone;
+        // A low two-handed reach can protract the clavicle about its native
+        // pivot. The torso remains planted and the ground constrains the sleeve.
         if(frame.controllers.vehicleMounted||frame.controllers.cabinTransit||stationaryWeaponAction(frame.controllers.nativeActionId)
-           ||nativeTravelMode()==TravelMode::horse||frame.controllers.playerPosture==PlayerPosture::prone)return;
+           ||nativeTravelMode(frame.controllers.nativeActionId)==TravelMode::horse
+           ||(prone&&!(frame.controllers.weaponReady&&frame.controllers.supportGrip&&presentationGrips[side])))return;
         const size_t clavicle=side?9:5,shoulder=clavicle+1;
-        const auto before=bone(q,p,clavicle);
+        auto before=bone(q,p,clavicle);
+        if(!prone&&presentationGrips[side]&&(trackedBody||(side&&fullBody&&untrackedHip))){
+            const ArmPose native{bone(q,p,shoulder),bone(q,p,shoulder+1),bone(q,p,shoulder+2)};
+            const auto fitted=trackedBody?trackedClavicle(before,native,target,trackedBody->shoulders[side]):
+                holsterClavicle(before,native,target,eyesInModel,*untrackedHip,hipLook);
+            const auto delta=compose(fitted,inverse(before));
+            const auto position=compose(delta,native.shoulder).position;
+            const auto surface=modelSurface(position,.09f);
+            if(!headClearanceSurface(position,eyesInModel[0],eyesInModel[1],.18f)
+               &&(!surface||dot(position-surface->point,surface->normal)>=surface->clearance)){
+                before=fitted;replace(q,p,clavicle,before);
+                for(size_t i=shoulder;i<=shoulder+2;++i)replace(q,p,i,compose(delta,bone(q,p,i)));
+            }
+        }
         const ArmPose arm{bone(q,p,shoulder),bone(q,p,shoulder+1),bone(q,p,shoulder+2)};
         auto fitted=reachingClavicle(before,arm,target);
         if(fitted){
@@ -1318,16 +1688,45 @@ bool apply(void* context,void* binding,PoseRestore& restore){
             }
         }
         if(fitted){
+            if(prone){
+                const auto candidate=compose(compose(*fitted,inverse(before)),arm.shoulder).position;
+                const auto shift=candidate-arm.shoulder.position;
+                const auto floor=modelSurface(candidate,.09f);
+                if(!floor||dot(shift,shift)>.085f*.085f
+                    ||dot(candidate-floor->point,floor->normal)<floor->clearance)return;
+            }
             const auto delta=compose(*fitted,inverse(before));
             replace(q,p,clavicle,*fitted);
             for(size_t i=shoulder;i<=shoulder+2;++i)replace(q,p,i,compose(delta,bone(q,p,i)));
         }
     };
+    const bool fieldGear=frame.controllers.fieldGear&&!frame.menuOpen&&!frame.controllers.nativeGamepad
+        &&!frame.controllers.authoredCamera&&!frame.controllers.frontEnd&&!frame.controllers.cabinPlay
+        &&!frame.controllers.cabinTransit&&!frame.controllers.vehicleMounted;
+    std::optional<GearLegs> gearLegs;
+    if(fieldGear&&count>20&&parent[13]==0&&parent[17]==0&&parent[18]==17){
+        const auto legJoint=[&](size_t i){
+            const auto fitted=frame.body.valid?bone(q,p,i):compose(bone(q,p,2),
+                compose(inverse(bone(originalQ,originalP,2)),bone(originalQ,originalP,i)));
+            return compose(*root,fitted);
+        };
+        gearLegs=GearLegs{legJoint(13),legJoint(17),legJoint(18).position};
+    }
+    bool guidedPistol=false;
+    if(const auto& pull=frame.controllers.receiverPull;pull&&gearLegs&&pull->mount.holstered
+       &&frame.controllers.fieldWeapons[2]==pull->mount.equipment&&frame.controllers.hands[1].gripTracked
+       &&!propHands[1]&&!frame.controllers.weaponReady&&!(mountedAim.hands&2)){
+        const auto well=thighHolster(gearLegs->leftThigh.position,gearLegs->rightThigh.position,gearLegs->rightKnee);
+        if(well)if(const auto guide=guideSidearm(*pull,*well,compose(*root,grips[1]))){
+            grips[1]=relativePose(*root,guide->palm);
+            guidedPistol=true;
+        }
+    }
     auto wristTarget=compose(grips[1],gripFromWrist[1]);
     auto rightTarget=((wheel.hands|mountedAim.hands)&2)?rightAnimated:clearWrist(wristTarget);
     if(!((wheel.hands|mountedAim.hands)&2))fitClavicle(1,rightTarget);
     const ArmPose rightAnimatedArm{bone(q,p,10),bone(q,p,11),bone(q,p,12)};
-    auto right=groundedArm(rightAnimatedArm,rightTarget,bendHistory[1],armBasis[1]);
+    auto right=groundedArm(1,rightAnimatedArm,rightTarget);
     probe.stage=7;
     if(!right)return false;
     replace(q,p,10,right->pose.shoulder);replace(q,p,11,right->pose.elbow);replace(q,p,12,right->pose.wrist);
@@ -1339,8 +1738,7 @@ bool apply(void* context,void* binding,PoseRestore& restore){
         // Use this skin's solved palm for the body and its opposite support
         // socket. Raw tracking can differ at a surface or arm reach limit.
         const auto renderedPalm=compose(*root,compose(bone(q,p,12),inverse(gripFromWrist[1])));
-        const auto localPalm=compose(frame.headPose,compose(Pose{{0,1,0,0},{}},
-            compose(inverse(frame.nativePose),renderedPalm)));
+        const auto localPalm=trackingPoseFromNative(frame.nativePose,frame.headPose,renderedPalm);
         const auto optic=attachBinocularToPalm(frame.controllers.optic.pose,localPalm);
         if(!optic)return false;
         frame.controllers.optic.pose=*optic;
@@ -1488,6 +1886,27 @@ bool apply(void* context,void* binding,PoseRestore& restore){
     }else if(!barrelInGrip){
         primaryBarrelInGrip=supportBarrelInGrip;
     }
+    // FOX detaches the magazine and moves it to the support wrist during
+    // its reload. After a physical reload that gesture is already complete.
+    // Keep the original local grip on this exact assembly through its
+    // native cycle. The shot path still requires a fresh, solved muzzle.
+    std::optional<ReloadAssembly> seatedAssembly;
+    const auto& committed=frame.controllers.submittedMagazine;
+    if(nativeManipulation&&firearmActive&&committed&&frame.controllers.manualReload&&frame.controllers.weaponReady
+       &&frame.controllers.presentationFocused&&!frame.menuOpen&&!frame.controllers.nativeGamepad
+       &&!binocularHeld&&!frame.controllers.authoredCamera&&!frame.controllers.vehicleMounted
+       &&frame.controllers.hands[0].gripTracked&&frame.controllers.hands[1].gripTracked
+       &&weaponDiagnostics.resourceHandle==committed->id.resource){
+        const auto equipped=(committed->id.resource>>5)&0x7ffu;
+        const auto assembly=nativeCustomWeaponAssembly(equipped);
+        if(assembly&&frame.controllers.fieldWeapons[*assembly%3]==equipped){
+            const auto current=fittedFeed(weaponComponent,*assembly,committed->id.resource);
+            if(current&&current->id==committed->id){
+                seatedAssembly=current;
+                primaryBarrelInGrip=committed->barrelInGrip;
+            }
+        }
+    }
     // OpenXR grip describes a palm, not a gun barrel. Runtime aim accounts
     // for each controller profile's pointing angle. Swing the common wrist
     // owner using the native muzzle socket before solving support contact;
@@ -1500,7 +1919,7 @@ bool apply(void* context,void* binding,PoseRestore& restore){
         if(const auto aimed=aimedWeaponGrip(grips[1],aim,*primaryBarrelInGrip)){
             grips[1]=*aimed;
             rightTarget=clearWrist(compose(grips[1],gripFromWrist[1]));
-            right=groundedArm(rightAnimatedArm,rightTarget,bendHistory[1],armBasis[1]);
+            right=groundedArm(1,rightAnimatedArm,rightTarget);
             if(!right)return false;
             replace(q,p,10,right->pose.shoulder);replace(q,p,11,right->pose.elbow);replace(q,p,12,right->pose.wrist);
             bendHistory[1]=right->pose.elbow.position-right->pose.shoulder.position;
@@ -1536,7 +1955,7 @@ bool apply(void* context,void* binding,PoseRestore& restore){
     if(compactSupport){aimBlend=0;guidedOffset=identityQuaternion();}
     const auto contactPrimary=compose(grips[1],Pose{blendRotation({},guidedOffset,aimBlend),{}});
     auto contactWrist=right->pose.wrist;
-    if(aimBlend>0)if(const auto solved=groundedArm(rightAnimatedArm,clearWrist(compose(contactPrimary,gripFromWrist[1])),bendHistory[1],armBasis[1]))
+    if(aimBlend>0)if(const auto solved=groundedArm(1,rightAnimatedArm,clearWrist(compose(contactPrimary,gripFromWrist[1]))))
         contactWrist=solved->pose.wrist;
     const auto currentSupport=wasAttached&&!nativeManipulation
         ?supportPose.contact(supportWeaponInWrist).value_or(heldSupportOffset):heldSupportOffset;
@@ -1598,7 +2017,7 @@ bool apply(void* context,void* binding,PoseRestore& restore){
         probe.stage=10;
         const auto guided=compose(grips[1],Pose{blendRotation({},guidedOffset,aimBlend),{}});
         rightTarget=clearWrist(compose(guided,gripFromWrist[1]));
-        right=groundedArm(rightAnimatedArm,rightTarget,bendHistory[1],armBasis[1]);
+        right=groundedArm(1,rightAnimatedArm,rightTarget);
         if(!right)return false;
         replace(q,p,10,right->pose.shoulder);replace(q,p,11,right->pose.elbow);replace(q,p,12,right->pose.wrist);
         bendHistory[1]=right->pose.elbow.position-right->pose.shoulder.position;
@@ -1611,7 +2030,7 @@ bool apply(void* context,void* binding,PoseRestore& restore){
         const auto shift=contact.position-attached.position;
         if(dot(shift,shift)>1e-8f){
             rightTarget.position=rightTarget.position+shift;
-            if(const auto raised=groundedArm(rightAnimatedArm,rightTarget,bendHistory[1],armBasis[1])){
+            if(const auto raised=groundedArm(1,rightAnimatedArm,rightTarget)){
                 right=raised;
                 replace(q,p,10,right->pose.shoulder);replace(q,p,11,right->pose.elbow);replace(q,p,12,right->pose.wrist);
                 bendHistory[1]=right->pose.elbow.position-right->pose.shoulder.position;
@@ -1644,24 +2063,23 @@ bool apply(void* context,void* binding,PoseRestore& restore){
         if((wheel.hands|mountedAim.hands)&1)target=leftAnimated;
         else if(supportBlend<1)target=clearWrist(target);
         if(!((wheel.hands|mountedAim.hands)&1))fitClavicle(0,target);
-        const auto left=groundedArm({bone(q,p,6),bone(q,p,7),bone(q,p,8)},target,bendHistory[0],armBasis[0]);
+        const auto left=groundedArm(0,{bone(q,p,6),bone(q,p,7),bone(q,p,8)},target);
         probe.stage=11;
         if(!left)return false;
         replace(q,p,6,left->pose.shoulder);replace(q,p,7,left->pose.elbow);replace(q,p,8,left->pose.wrist);
         bendHistory[0]=left->pose.elbow.position-left->pose.shoulder.position;
     }
-    constexpr std::array<size_t,10> changed{1,2,5,6,7,8,9,10,11,12};
     probe.stage=12;
-    std::array<Pose,512> delta{};std::array<bool,512> controlled{};
-    for(const auto i:changed){controlled[i]=true;delta[i]=compose(bone(q,p,i),inverse(bone(originalQ,originalP,i)));}
-    if(frame.body.valid)for(const size_t i:{0,3,13,14,15,17,18,19}){
-        controlled[i]=true;delta[i]=compose(bone(q,p,i),inverse(bone(originalQ,originalP,i)));
+    constexpr std::array<size_t,19> solvedJoints{1,2,5,6,7,8,9,10,11,12,0,3,4,13,14,15,17,18,19};
+    const auto solved=std::span{solvedJoints}.first(frame.body.valid?solvedJoints.size():10);
+    std::array<Pose,solvedJoints.size()> deltas;
+    for(size_t slot=0;slot<solved.size();++slot){
+        const auto i=solved[slot];
+        deltas[slot]=compose(bone(q,p,i),inverse(bone(originalQ,originalP,i)));
     }
-    for(size_t i=0;i<count;++i)if(!controlled[i]){
-        auto ancestor=parent[i];
-        while(ancestor>=0&&!controlled[static_cast<size_t>(ancestor)])ancestor=parent[static_cast<size_t>(ancestor)];
-        if(ancestor>=0)replace(q,p,i,compose(delta[static_cast<size_t>(ancestor)],bone(originalQ,originalP,i)));
-    }
+    rig::visitJointDescendants({parent.data(),count},solved,[&](size_t i,size_t slot){
+        replace(q,p,i,compose(deltas[slot],bone(originalQ,originalP,i)));
+    });
     // These named corrective joints belong to the verified native arm mesh.
     // Recompute their native local corrections from the solved joints. Neither
     // stale animation corrections nor rigid parent copies match this skin.
@@ -1687,7 +2105,7 @@ bool apply(void* context,void* binding,PoseRestore& restore){
     std::array<std::optional<MeleeSweep>,3> strikes{};
     if(meleeTracking!=frame.trackingSequence){
         meleeTracking=frame.trackingSequence;
-        const bool available=frame.controllers.allowMotionMelee&&nativeTravelMode()==TravelMode::onFoot&&!nativeManipulation
+        const bool available=frame.controllers.allowMotionMelee&&nativeTravelMode(frame.controllers.nativeActionId)==TravelMode::onFoot&&!nativeManipulation
             &&frame.controllers.magnification==1&&!frame.controllers.commandControls&&!frame.menuOpen&&frame.controllers.hands[0].trigger<.25f;
         meleeCurl={};
         for(size_t point=0;point<3;++point){
@@ -1733,14 +2151,22 @@ bool apply(void* context,void* binding,PoseRestore& restore){
         // actually held. This keeps both hands on the device rather than
         // leaving an open/free hand beside a floating model.
         const auto& studio=frame.controllers.studio;
-        const bool cameraContact=studio&&studio->available&&studio->cameraHand==static_cast<int>(side);
-        const bool markerContact=studio&&studio->available&&studio->markerHand==static_cast<int>(side);
-        const bool paperContact=studio&&studio->available&&std::any_of(studio->papers.begin(),studio->papers.end(),
+        const bool studioContact=studio&&studio->available&&!(studio->pullingMask&(1u<<side));
+        const bool cameraContact=studioContact&&studio->cameraHand==static_cast<int>(side);
+        const bool markerContact=studioContact&&studio->markerHand==static_cast<int>(side);
+        const bool paperContact=studioContact&&std::any_of(studio->papers.begin(),studio->papers.end(),
             [&](const auto& paper){return paper.hand==static_cast<int>(side);});
         const bool tapeContact=frame.controllers.openingPropsActive&&std::any_of(
             frame.controllers.openingBench.tapes.begin(),frame.controllers.openingBench.tapes.end(),
-            [&](const auto& tape){return tape.hand==static_cast<int>(side);});
-        const bool propContact=cameraContact||markerContact||paperContact||tapeContact;
+            [&](const auto& tape){return tape.hand==static_cast<int>(side)&&tape.state!=CabinTapeState::pulling;});
+        const bool pouchContact=frame.controllers.pouchGrip&&frame.controllers.pouchGrip->hand==side;
+        const bool handleContact=pouchContact&&side==1&&supportHandleInPalm(frame.controllers.pouchGrip->equipment);
+        const bool holsterContact=guidedPistol&&side==1;
+        const bool reloadContact=side==0&&frame.controllers.manualReload&&frame.controllers.reload.ownsGrip
+            &&frame.controllers.reload.id.resource==weaponDiagnostics.resourceHandle
+            &&(!nativeManipulation||(seatedAssembly&&committed->autoRefill));
+        const auto reloadCurls=reloadContact?reloadFingerCurls(frame.controllers.reload):std::array<float,5>{};
+        const bool propContact=cameraContact||markerContact||paperContact||tapeContact||pouchContact||holsterContact||reloadContact;
         // The native support wrist is a useful rifle socket even when its
         // current animation leaves the fingers open. An acquired long-gun
         // hold needs a cupped hand; reloads/bolt cycles keep native ownership.
@@ -1763,18 +2189,30 @@ bool apply(void* context,void* binding,PoseRestore& restore){
             const auto offset=bindOffset(i);
             if(!valid(Pose{{},offset})||dot(offset,offset)<.000025f||dot(offset,offset)>.015f)return false;
             const auto native=compose(inverse(bone(originalQ,originalP,anchor)),bone(originalQ,originalP,i));
-            const float controllerCurl=freeFingerCurl(static_cast<unsigned>(finger),hand.trigger,hand.squeeze,
+            float controllerCurl=freeFingerCurl(static_cast<unsigned>(finger),hand.trigger,hand.squeeze,
                 hand.triggerTouched,hand.thumbTouched,frame.controllers.handRestCurl,frame.controllers.handTouchCurl);
+            if(side==1&&finger!=1&&frame.controllers.kitPointing>0&&!propContact&&!binocularHeld&&!contact){
+                constexpr std::array pointing{.37f,0.f,.64f,.71f,.76f};
+                controllerCurl+=frame.controllers.kitPointing*(pointing[finger]-controllerCurl);
+            }
             const bool opticContact=binocularHeld&&(side!=0||binocularSupport);
             // Cup the top instead of leaving the fingers hovering open above
             // it. The thumb has its own opposing hinge and needs less curl.
-            const float propCurl=cameraContact?(finger==0?.50f:finger==1?.42f:.60f)
+            const bool pinch=pouchContact&&frame.controllers.pouchGrip->equipment>=483&&frame.controllers.pouchGrip->equipment<=485;
+            const float gripCurl=handleContact?supportHandleCurl[finger]
+                :pinch?(finger<2?.80f:.36f):(finger==0?.50f:.73f);
+            const float propCurl=pouchContact?controllerCurl+(gripCurl-controllerCurl)*frame.controllers.pouchGrip->closed
+                :reloadContact?reloadCurls[finger]
+                :holsterContact?(finger==1?.12f:finger==0?.52f:.79f)
+                :cameraContact?(finger==1?(studio->shutterDown?.55f:.49f):.54f)
                 :markerContact?(finger==0?studioMarkerThumbCurl:finger==1?studioMarkerIndexCurl:.60f)
                 :paperContact?(finger==0?studioPaperThumbCurl:finger==1?studioPaperIndexCurl:.25f)
+                :tapeContact?(finger==0?studioPaperThumbCurl:finger==1?studioTapeIndexCurl:.38f)
                 :(finger==0?.35f:finger==1?.42f:.25f);
             const float curl=propContact?propCurl:(opticContact||rifleSupportContact)?std::clamp(controllerCurl,finger==0?.55f:.72f,finger==0?.65f:.82f)
                 :std::max(controllerCurl,frame.controllers.strikeCurl[side]);
-            const auto rotation=fingerJointRotation(side!=0,static_cast<unsigned>(finger),static_cast<unsigned>(joint),curl);
+            const auto rotation=cameraContact&&finger==0?std::optional<Quat>{studioCameraThumb(side,joint)}
+                :fingerJointRotation(side!=0,static_cast<unsigned>(finger),static_cast<unsigned>(joint),curl);
             if(!rotation)return false;
             // Native firearm contact can be 1 while its weapon is stowed.
             // Blending back to that animation discards every optic curl and
@@ -1790,6 +2228,10 @@ bool apply(void* context,void* binding,PoseRestore& restore){
     // the rendered contact points below; an oversized collision proxy must
     // not hold the wrist away from the fur or redirect the player's fingers.
     frame.body.headContacts=headContacts;
+    frame.body.shoulders={compose(*root,bone(q,p,6)),compose(*root,bone(q,p,10))};
+    frame.body.elbows={compose(*root,bone(q,p,7)),compose(*root,bone(q,p,11))};
+    frame.body.armsSolved=true;
+    if(!frame.body.valid)frame.body.chest=compose(*root,bone(q,p,2));
     if(frame.body.valid){
         // Reconstruct from the final skin before body-owned prop joins and
         // visibility admission. A valid spine solve alone does not establish
@@ -1814,30 +2256,104 @@ bool apply(void* context,void* binding,PoseRestore& restore){
     frame.renderedPalms=renderedPalms;frame.renderedPalmTracked=renderedPalmTracked;
     // The native skin owns each held prop just as it owns the binocular.
     // Raw tracking may request a palm beyond the arm or through a surface.
-    const auto trackingFromNative=compose(frame.headPose,compose(Pose{{0,1,0,0},{}},inverse(frame.nativePose)));
+    const auto toTracking=[&](Pose pose){return trackingPoseFromNative(frame.nativePose,frame.headPose,pose);};
     std::array<Pose,2> localPalms{},inputGrips{};
     for(size_t side=0;side<2;++side){
-        localPalms[side]=compose(trackingFromNative,renderedPalms[side]);
+        localPalms[side]=toTracking(renderedPalms[side]);
         inputGrips[side]=propInputPalms[side];
-        frame.controllers.hands[side].indexTip=compose(trackingFromNative,
-            compose(*root,bone(q,p,fingers[side][1]+2))).position;
+        const auto proximal=bone(q,p,fingers[side][1]+1).position;
+        const auto distal=bone(q,p,fingers[side][1]+2).position;
+        const auto tip=distal+(distal-proximal)*.72f;
+        frame.controllers.hands[side].indexTip=toTracking(compose(*root,Pose{{},tip})).position;
         frame.controllers.hands[side].indexTipTracked=renderedPalmTracked[side];
+    }
+    std::optional<Pose> fallbackBelt;
+    const bool reloadEnabled=frame.controllers.manualReload&&frame.controllers.weaponReady
+        &&(seatedAssembly||(!nativeManipulation&&supportWeaponInWrist&&barrelInGrip))
+        &&!frame.menuOpen&&!binocularHeld&&!frame.controllers.nativeGamepad
+        &&!frame.controllers.authoredCamera&&!frame.controllers.cabinPlay&&!frame.controllers.vehicleMounted
+        &&renderedPalmTracked[0]&&renderedPalmTracked[1]&&frame.controllers.hands[0].gripTracked;
+    if(fieldGear||reloadEnabled){
+        const auto chest=compose(*root,bone(q,p,2));
+        const auto center=(bone(q,p,5).position+bone(q,p,9).position)*.5f;
+        const auto lower=bone(originalQ,originalP,1).position-bone(originalQ,originalP,0).position;
+        const auto upper=bone(originalQ,originalP,2).position-bone(originalQ,originalP,1).position;
+        GearSkeleton bones{chest,compose(*root,Pose{{},center}).position,
+                           std::sqrt(dot(lower,lower))+std::sqrt(dot(upper,upper))};
+        if(frame.body.valid){
+            bones.pelvis=frame.body.pelvis;
+            bones.garment=get<uint64_t>(model+0x120);
+        }
+        bones.legs=gearLegs;
+        if(const auto fitted=fitFieldGear(bones,frame.controllers.fieldPockets)){
+            frame.drawReference=fitted->drawReference;
+            fallbackBelt=fitted->belt;
+            if(reloadEnabled){
+                sampleReload(frame,compose(*root,bone(q,p,12)),
+                    seatedAssembly?committed->gunInWrist:*supportWeaponInWrist,
+                    seatedAssembly?committed->barrelInGrip:*barrelInGrip,renderedPalms[0],seatedAssembly);
+            }
+            if(fieldGear){
+            frame.itemPocket=fitted->itemPicker;
+            frame.sortieCargoPockets=fitted->cargoPockets;
+            frame.pouchContents=fitted->contents;
+            if(const auto grip=frame.controllers.pouchGrip;grip&&grip->index<frame.pouchContents.size()
+               &&grip->hand<2&&frame.pouchContents[grip->index].equipment==grip->equipment&&renderedPalmTracked[grip->hand]){
+                const auto palm=renderedPalms[grip->hand];
+                auto carried=pocketMesh(compose(palm,grip->palmFromItem),grip->equipment);
+                const auto pad=[&](size_t finger){
+                    const auto proximal=bone(q,p,fingers[grip->hand][finger]+1).position;
+                    const auto distal=bone(q,p,fingers[grip->hand][finger]+2).position;
+                    return distal+(distal-proximal)*.72f;
+                };
+                const bool small=(grip->equipment>=483&&grip->equipment<=485)||grip->equipment==451;
+                const auto contact=small?(pad(0)+pad(1))*.5f:(pad(0)+pad(1)+pad(2))*(1.f/3.f);
+                const auto heldCenter=compose(*root,Pose{{},contact}).position;
+                if(const auto handle=supportHandleInPalm(grip->equipment);grip->hand==1&&handle){
+                    // Hidden cargo has no visible starting transform. In an
+                    // open sleeve the captured translation already decays
+                    // in PouchDraw, so only add the new offset once.
+                    const auto joined=compose(palm,*handle);
+                    if(fitted->cargoPockets||grip->closed>=1.f)carried=joined;
+                    else{
+                        carried.position=carried.position+(joined.position-palm.position)*grip->closed;
+                        carried.orientation=blendRotation(carried.orientation,joined.orientation,grip->closed);
+                    }
+                }else carried.position=carried.position+(heldCenter-palm.position)*grip->closed;
+                frame.carriedPouchItem=PouchEntry{grip->equipment,carried};
+            }
+            frame.binocularMount=fitted->binocular;
+            const auto service=weaponDiagnostics.componentAccepted?get<uintptr_t>(weaponComponent+0x60):0;
+            if(frame.controllers.fieldIdroidAvailable&&service&&get<uintptr_t>(service)==base+0x234b840
+               &&canPresentStowedIdroid(service))
+                frame.idroidMount=fitted->idroid;
+            sampleMountedReceivers(frame,character,fitted->holster);
+            frame.fieldDevicePose={frame.idroidMount,frame.binocularMount};
+            for(size_t side=0;side<2;++side){
+                const auto offset=frame.controllers.palmFromFieldDevice[side];
+                if(frame.fieldDevicePose[side]&&offset&&renderedPalmTracked[side]&&frame.controllers.hands[side].gripTracked)
+                    frame.fieldDevicePose[side]=compose(renderedPalms[side],*offset);
+            }
+            }
+        }
     }
     if(frame.controllers.studio&&frame.controllers.studio->available){
         auto joined=std::make_shared<CabinStudioFrame>(*frame.controllers.studio);
         joinStudioHands(*joined,inputGrips,localPalms,renderedPalmTracked);
-        if(frame.body.valid)joinStudioBody(*joined,
-            compose(trackingFromNative,frame.body.pelvis),
-            compose(trackingFromNative,compose(*root,bone(q,p,17))));
+        if(frame.body.valid)joinStudioBody(*joined,toTracking(frame.body.pelvis),toTracking(compose(*root,bone(q,p,17))));
+        else if(fallbackBelt){
+            // A belt is authored in XR axes. The camera expects a native
+            // pelvis, with the right hip on its negative X side.
+            const auto pelvis=compose(toTracking(*fallbackBelt),Pose{{0,1,0,0},{}});
+            joinStudioBody(*joined,pelvis,compose(pelvis,Pose{{},{-.10f,-.04f,0}}));
+        }
         frame.controllers.studio=std::move(joined);
     }
     if(frame.controllers.openingPropsActive&&frame.controllers.openingWorldAnchored){
         const auto cabinFromNative=inverse(frame.controllers.openingWorldOrigin);
         for(auto& tape:frame.controllers.openingBench.tapes){
-            if(tape.hand<0||tape.hand>1||!renderedPalmTracked[tape.hand])continue;
-            const auto input=nativeTrackedPose(frame.nativePose,frame.headPose,inputGrips[tape.hand]);
-            const auto correction=compose(renderedPalms[tape.hand],inverse(input));
-            tape.pose=compose(cabinFromNative,compose(correction,compose(frame.controllers.openingWorldOrigin,tape.pose)));
+            if(tape.hand<0||tape.hand>1||tape.state==CabinTapeState::pulling||!renderedPalmTracked[tape.hand])continue;
+            joinCabinTape(tape,frame.controllers.openingBench,compose(cabinFromNative,renderedPalms[tape.hand]));
         }
     }
     if(idroidMount){
@@ -1845,17 +2361,6 @@ bool apply(void* context,void* binding,PoseRestore& restore){
         frame.idroidDevice=compose(*root,compose(bone(q,p,wrists[side]),
             idroidHeld?nativeIdroidLeftBodyInWrist:*idroidMount));
         frame.idroidDeviceTracked=presentationHands[side].has_value()&&valid(frame.idroidDevice);
-    }
-    if(rocketIdroid&&presentationHands[0]){
-        // The projectile leaves a socket, not an iDroid or a second hand.
-        // Use the solved forearm orientation and wrist endpoint together.
-        const auto wrist=compose(*root,bone(q,p,8));
-        const auto elbow=compose(*root,bone(q,p,7));
-        if(const auto socket=forearmPanel(elbow,wrist,rotate(renderedPalms[0].orientation,{-1,0,0}),0.f)){
-            frame.rocketArmSocket=*socket;
-            frame.rocketArmSocket.position=wrist.position;
-            frame.rocketArmSocketTracked=renderedPalmTracked[0];
-        }
     }
     frame.playerHead=renderedHead;
     if(presentationHands[0]&&renderedPalmTracked[0]){
@@ -1869,6 +2374,10 @@ bool apply(void* context,void* binding,PoseRestore& restore){
         if(const auto panel=forearmPanel(elbow,wrist,rotate(renderedPalms[0].orientation,{-1,0,0}),frame.controllers.wristSurfaceLift)){
             frame.wristPanel=*panel;
             frame.wristPanelTracked=true;
+            // Keep the same solved joint and axis available across launch.
+            // Only active native guidance owns the wrist feed and steering.
+            frame.rocketArmSocket={panel->orientation,wrist.position};
+            frame.rocketArmSocketTracked=true;
         }
     }
     if(binocularHeld){
@@ -1893,6 +2402,11 @@ bool apply(void* context,void* binding,PoseRestore& restore){
         weaponDiagnostics.sightRearLocal=compose(localFromWrist,weaponDiagnostics.sightRearInWrist);
         weaponDiagnostics.sightFrontLocal=compose(localFromWrist,weaponDiagnostics.sightFrontInWrist);
     }
+    const auto reloadAssembly=nativeCustomWeaponAssembly((weaponDiagnostics.resourceHandle>>5)&0x7ffu);
+    const auto& reload=frame.controllers.reload;
+    reloadGunIndex.store(reloadAssembly.value_or(6),std::memory_order_relaxed);
+    reloadGunList.store(frame.reloadRig&&frame.reloadRig->id==reload.id&&(reload.stroke>0||reload.actionOpen)
+        ?weaponDiagnostics.reloadGunList:0,std::memory_order_relaxed);
     magnifierOwnerIndex.store(weaponDiagnostics.magnifierIndex,std::memory_order_relaxed);
     magnifierOwnerInterface.store(weaponDiagnostics.magnifierInterface,std::memory_order_relaxed);
     if(scopeInWrist&&(!frame.menuOpen||(frame.menuIdroid&&frame.controllers.handheldMenus
@@ -1933,6 +2447,21 @@ bool apply(void* context,void* binding,PoseRestore& restore){
     }
     probe.stage=13;
     if(!headCamera().publishRigFrame(camera,owner,nativeCamera,frame))return false;
+    std::shared_ptr<const FieldPullPublication> fieldPublication;
+    if(fieldGear&&frame.controllers.receiverPull&&renderedPalmTracked[1]&&frame.controllers.hands[1].gripTracked){
+        const auto& pull=*frame.controllers.receiverPull;
+        const auto assembly=nativeCustomWeaponAssembly(pull.mount.equipment);
+        if(assembly&&!(pull.mount.slot==DrawSlot::sidearm&&frame.sidearmReceiver)
+           &&*assembly<frame.mountedReceivers.size()&&frame.mountedReceivers[*assembly].model==pull.mount.model
+           &&frame.mountedReceivers[*assembly].modelCode==pull.mount.modelCode){
+            const auto service=get<uintptr_t>(weaponComponent+0x60),custom=get<uintptr_t>(service+0xf0);
+            CabinGearHold item{owner,character,custom,get<uintptr_t>(custom+0x58),pull.mount.model,
+                get<uint64_t>(pull.mount.model+0x120),frame.activation,frame.controllers.referenceEpoch,*assembly};
+            if(cabinGearIdentity(item))
+                fieldPublication=std::make_shared<const FieldPullPublication>(FieldPullPublication{item,pull,renderedPalms[1],frame.sampleTime});
+        }
+    }
+    fieldPullPublication.store(std::move(fieldPublication));
     probe.stage=14;
     publishFullBodyVisibility(owner,model,frame.body.valid);
     // Visibility must consume this accepted rig before draw preparation.
@@ -1971,7 +2500,7 @@ bool apply(void* context,void* binding,PoseRestore& restore){
     // SKL_300_ASRROOT follows the solved pelvis through the descendant pass.
     // Keep the native loadout visible when that full body was admitted. The
     // arms-only fallback still suppresses its unplaced hip stock near the eye.
-    if(!frame.body.valid&&count>53&&parent[53]==0&&get<uint32_t>(names+53*4)==0xec70c442)
+    if(!frame.body.valid&&!placedHipMount&&count>53&&parent[53]==0&&get<uint32_t>(names+53*4)==0xec70c442)
         restore.stowedMount=get<uintptr_t>(reinterpret_cast<uintptr_t>(binding)+0x40)+53*64;
     std::memcpy(reinterpret_cast<void*>(rotations),q.data(),count*16u);
     std::memcpy(reinterpret_cast<void*>(positions),p.data(),count*16u);
@@ -2221,9 +2750,11 @@ struct PendingThrow {
     uintptr_t velocityCaller{};
     uint64_t time{},tracking{},rig{};
     PointThrow solution{};float velocityW{};
+    uint64_t releaseId{};
     Vector4* origin{};
 };
 thread_local PendingThrow pendingThrow;
+std::atomic_uint64_t consumedRelease{};
 std::optional<PendingThrow> controllerThrow(void* context,void* state,uint32_t index,uintptr_t velocityCaller){
     if(!enabled.load()||!headCamera().active())return {};
     ShotRig rig;{std::lock_guard lock(rigMutex);rig=shotRig;}
@@ -2236,7 +2767,12 @@ std::optional<PendingThrow> controllerThrow(void* context,void* state,uint32_t i
        ||weapon!=get<uintptr_t>(component+0x58)+(index-first)*0x610ull
        ||(get<uint32_t>(weapon+0x27c)&0x1c0)!=0x80)return {};
     const auto frame=headCamera().resolveCurrent(rig.camera,rig.sourceCamera);
-    if(!frame.applied||frame.playerOwner!=rig.owner||frame.trackingSequence!=rig.trackingSequence
+    const auto& controls=frame.controllers;
+    const bool handReleased=controls.throwableReleaseId&&controls.throwableRelease.has_value()
+        &&controls.throwableReleaseItem==(uint64_t(get<uint32_t>(weapon+0x240))<<32|index);
+    // A grip release already captured its world trajectory in the matched
+    // palm frame. Only live pointing needs the current wrist and camera pair.
+    if(!frame.applied||frame.playerOwner!=rig.owner||(!handReleased&&frame.trackingSequence!=rig.trackingSequence)
        ||!frame.controllers.weaponReady||frame.controllers.vehicleControls
        ||!frame.controllers.hands[1].gripTracked||!frame.controllers.hands[1].aimTracked)return {};
     // This verified velocity helper reads only context+8/+60, character+78,
@@ -2257,10 +2793,11 @@ std::optional<PendingThrow> controllerThrow(void* context,void* state,uint32_t i
     std::memcpy(privateRender.data()+0x290,&anglesAddress,8);
     alignas(16) Vector4 velocity{};
     originalThrowVelocity(privateContext.data(),state,index,&velocity);
-    const auto solution=pointThrow(rig.palmWorld,rig.gripFromAim,{velocity.x,velocity.y,velocity.z});
+    const auto solution=handReleased?controls.throwableRelease:
+        pointThrow(rig.palmWorld,rig.gripFromAim,{velocity.x,velocity.y,velocity.z});
     if(!solution)return {};
     return PendingThrow{context,state,index,velocityCaller,steadyMilliseconds(),frame.trackingSequence,
-        frame.rigSequence,*solution,velocity.w};
+        frame.rigSequence,*solution,velocity.w,handReleased?controls.throwableReleaseId:0};
 }
 void throwOrigin(void* context,void* state,uint32_t index,Vector4* origin,Vector4* rotation){
     const auto caller=reinterpret_cast<uintptr_t>(_ReturnAddress());
@@ -2286,10 +2823,12 @@ void throwVelocity(void* context,void* state,uint32_t index,Vector4* velocity){
     // leaves the original origin intact, including after a scheduling delay.
     request.origin->x=request.solution.origin.x;request.origin->y=request.solution.origin.y;request.origin->z=request.solution.origin.z;
     *velocity={request.solution.velocity.x,request.solution.velocity.y,request.solution.velocity.z,request.velocityW};
+    if(request.releaseId&&caller==base+0x1087b28)consumedRelease.store(request.releaseId);
     static std::atomic_uint64_t requests{};
     const auto count=++requests;
     if(count%120==1||caller==base+0x1087b28){
         std::ostringstream s;s<<"Controller throw requests="<<count<<" caller="<<std::hex<<caller-base<<std::dec
+            <<" source="<<(request.releaseId?"grip_release":"controller_aim")
             <<" tracking="<<request.tracking<<" rig="<<request.rig
             <<" origin="<<request.solution.origin.x<<','<<request.solution.origin.y<<','<<request.solution.origin.z
             <<" velocity="<<velocity->x<<','<<velocity->y<<','<<velocity->z;log(s.str());
@@ -2297,6 +2836,7 @@ void throwVelocity(void* context,void* state,uint32_t index,Vector4* velocity){
 }
 }
 namespace mgs5vr {
+uint64_t consumedHandThrow() noexcept{return consumedRelease.load();}
 WeaponObstructionWitness weaponObstructionWitness(){std::lock_guard lock(obstructionWitnessMutex);return obstructionWitness;}
 bool refreshPausedControllerRig(uintptr_t camera,Pose nativeCamera) noexcept {
     if(!enabled.load()||!modelTransformVerified)return false;
@@ -2357,7 +2897,86 @@ bool controllerThrowReady() noexcept {
     std::lock_guard lock(rigMutex);
     return shotRig.throwTracked&&shotRig.owner==playerOwner.load();
 }
+// Same post-publication path as the flip magnifier below. Restrict the
+// displacement to an identified moving joint, once per native publication.
+// The trigger, receiver root, muzzle, ammunition and physics stay native.
+void refreshReloadAction(uintptr_t list,uint32_t index) noexcept {
+    if(!enabled.load()||!scopePartsVerified||!list||list!=reloadGunList.load(std::memory_order_relaxed)
+       ||index!=reloadGunIndex.load(std::memory_order_relaxed))return;
+    try{
+        reloadVisualStage.store(1,std::memory_order_relaxed);
+        const auto now=steadyMilliseconds();
+        const auto frame=headCamera().publishedRigFrame(now);
+        if(!frame||!frame->reloadRig||!frame->controllers.manualReload||frame->menuOpen
+           ||!frame->controllers.weaponReady||!frame->controllers.presentationFocused||!frame->nativeFirearmActive
+           ||!frame->controllers.hands[0].gripTracked||now<frame->sampleTime||now-frame->sampleTime>150)return;
+        reloadVisualStage.store(2,std::memory_order_relaxed);
+        const auto& rig=*frame->reloadRig;
+        const auto& command=frame->controllers.reload;
+        const auto& weapon=frame->weaponRig;
+        const auto assembly=nativeCustomWeaponAssembly((weapon.resourceHandle>>5)&0x7ffu);
+        if(command.id!=rig.id||weapon.reloadGunList!=list||!assembly||*assembly!=index
+           ||get<uint32_t>(weapon.state+0x240)!=rig.id.resource||(get<uint32_t>(weapon.state+0x3c0)&0x04000000))return;
+        reloadVisualStage.store(3,std::memory_order_relaxed);
+        const auto* receiver=findReceiver(rig.id.receiver);
+        if(!receiver||receiver->joints.empty())return;
+        const auto service=get<uintptr_t>(weapon.component+0x60);
+        const auto custom=get<uintptr_t>(service+0xf0);
+        const CabinGearHold owner{frame->playerOwner,weapon.character,custom,list,rig.id.gunModel,rig.id.receiver,
+            frame->activation,frame->controllers.referenceEpoch,index};
+        if(!cabinGearIdentity(owner))return;
+        reloadVisualStage.store(4,std::memory_order_relaxed);
+        const auto stillFitted=[&](){
+            if(!rig.id.barrel)return true;
+            const auto live=fittedFeed(weapon.component,*assembly,rig.id.resource);
+            return live&&live->guns==list&&live->part==weapon.reloadPart&&live->id==rig.id;
+        };
+        if(!stillFitted())return;
+        const auto model=rig.id.barrel?rig.id.barrelModel:owner.model;
+        const auto count=get<uint16_t>(model+0xf8);
+        const auto names=get<uintptr_t>(model+0xe8),palette=get<uintptr_t>(model+0xe0);
+        if(count<2||count>48||get<uint32_t>(names)!=0xf08b256e||!palette)return;
+        const auto root=nativeAffinePose(get<std::array<float,16>>(palette));
+        if(!root)return;
+        const auto t=command.actionOpen?1.f-command.stroke:command.stroke;
+        if(t<=0||receiver->joints.size()>=count)return;
+        reloadVisualStage.store(5,std::memory_order_relaxed);
+        // Check every member before applying a multi-bone bolt or cylinder.
+        // A missing child means a different assembly or a native animation.
+        struct Target {uintptr_t address; Pose pose;};
+        std::array<Target,12> targets{};
+        if(receiver->joints.size()>targets.size())return;
+        size_t matched=0;
+        for(const auto& joint:receiver->joints){
+            unsigned i=1;
+            while(i<count&&get<uint32_t>(names+i*4)!=joint.name)++i;
+            if(i>=count)return;
+            const auto address=palette+i*64;
+            const auto current=nativeAffinePose(get<std::array<float,16>>(address));
+            if(!current)return;
+            reloadVisualStage.store(6,std::memory_order_relaxed);
+            const auto pose=posedReloadJoint(*receiver,joint.name,*root,*current,t);
+            if(!pose)return;
+            targets[matched++]={address,*pose};
+        }
+        reloadVisualStage.store(7,std::memory_order_relaxed);
+        if(!cabinGearIdentity(owner)||!stillFitted()||get<uintptr_t>(model+0xe0)!=palette||get<uintptr_t>(model+0xe8)!=names
+           ||get<uint32_t>(weapon.state+0x240)!=rig.id.resource||(get<uint32_t>(weapon.state+0x3c0)&0x04000000))return;
+        for(size_t i=0;i<matched;++i){
+            const auto& pose=targets[i].pose;
+            const auto x=rotate(pose.orientation,{1,0,0}),y=rotate(pose.orientation,{0,1,0}),z=rotate(pose.orientation,{0,0,1});
+            const std::array<float,16> value{x.x,x.y,x.z,0,y.x,y.y,y.z,0,z.x,z.y,z.z,0,
+                pose.position.x,pose.position.y,pose.position.z,1};
+            SIZE_T written{};
+            if(!WriteProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(targets[i].address),value.data(),sizeof(value),&written)
+               ||written!=sizeof(value))return;
+        }
+        reloadVisualStage.store(8,std::memory_order_relaxed);
+        reloadVisuals.fetch_add(1,std::memory_order_relaxed);
+    }catch(...){}
+}
 void refreshNativeWeaponMagnifier(uintptr_t interface,uint32_t index) noexcept {
+    refreshReloadAction(interface,index);
     if(!enabled.load()||!scopePartsVerified||interface!=magnifierOwnerInterface.load(std::memory_order_relaxed)
        ||index!=magnifierOwnerIndex.load(std::memory_order_relaxed))return;
     try{
@@ -2487,7 +3106,8 @@ void observeControllerRigOwner(uintptr_t owner) noexcept{
     if(playerOwner.load()==owner)return;
     std::lock_guard publicationLock(skinPublicationMutex);
     for(auto& held:cabinGear)returnCabinGear(held);
-    cabinGearContact={};cabinGearMask.store(0);cabinGearHaptics.store(0);cabinGearPublication.store({});
+    reloadGunList.store(0);reloadVisualStage.store(0);
+    cabinGearContact={};cabinGearCandidate={};cabinGearMask.store(0);cabinGearHaptics.store(0);cabinGearPublication.store({});fieldPullPublication.store({});
     playerOwner.store(owner);pausedSkin={};pausedParts={};
 }
 void stopControllerRig() noexcept{
@@ -2518,20 +3138,14 @@ void publishNativeCabinBounds(HeadCameraSample& frame) noexcept{
     if(c.cabinTransit){
         frame.controllers.cabinBounds={};
         frame.controllers.openingWorldAnchored=false;
-        if(!frame.cabinBaseTracked){
-            transitWalk.lastUpdateMs=steadyMilliseconds();
-            return;
-        }
         // Native deployment/boarding interaction is authored from the seat.
         // Discard accumulated virtual walking before handing it that action.
-        if(c.contextInteract)transitWalk={};
-        frame.nativePose.position=advanceCabinWalk(transitWalk,frame.nativePose.position,
-            frame.nativePose.orientation,c.cabinMove,steadyMilliseconds(),frame.activation,
-            moveNativeCabin,.85f,frame.menuOpen&&!c.handheldMenuFree,true,frame.cabinBasePose);
+        if(frame.cabinBaseTracked&&c.contextInteract)transitWalk={};
+        advanceCabinView(transitWalk,frame,steadyMilliseconds(),moveNativeCabin);
         return;
     }
     transitWalk={};
-    if(!c.openingSelector&&!c.cabinPlay){
+    if(!c.needsCabinAnchor()){
         cacheActive=false;
         measuredActivation=0;
         nextAttempt=0;
@@ -2544,9 +3158,10 @@ void publishNativeCabinBounds(HeadCameraSample& frame) noexcept{
         return;
     }
     const auto now=steadyMilliseconds();
-    if(!cacheActive||measuredActivation!=frame.activation){
+    const auto sceneGen=frame.cabinSceneGeneration?frame.cabinSceneGeneration:frame.activation;
+    if(!cacheActive||measuredActivation!=sceneGen){
         cacheActive=true;
-        measuredActivation=frame.activation;
+        measuredActivation=sceneGen;
         nextAttempt=0;
         reportedInvalid=false;
         cached={};
@@ -2555,17 +3170,16 @@ void publishNativeCabinBounds(HeadCameraSample& frame) noexcept{
         nextWalkReport=0;
     }
     if(!worldAnchored){
-        worldOrigin=nativeTrackedPose(frame.nativePose,frame.headPose,c.openingOrigin);
+        worldOrigin=uprightOrigin(nativeTrackedPose(frame.nativePose,frame.headPose,c.openingOrigin));
         worldAnchored=valid(worldOrigin);
     }
     frame.controllers.openingWorldOrigin=worldOrigin;
     frame.controllers.openingWorldAnchored=worldAnchored;
-    if(worldAnchored)frame.controllers.openingLayout=nativeCabinLayout(worldOrigin,frame.activation);
+    if(worldAnchored)frame.controllers.openingLayout=nativeCabinLayout(worldOrigin,sceneGen);
     const auto applyRoomMovement=[&](){
         const auto before=frame.nativePose.position;
         const auto previousOffset=walk.offset;
-        frame.nativePose.position=advanceCabinWalk(walk,before,frame.nativePose.orientation,
-            c.cabinMove,now,frame.activation,moveNativeCabin,.85f,frame.menuOpen&&!c.handheldMenuFree);
+        advanceCabinView(walk,frame,now,moveNativeCabin);
         const auto moved=frame.nativePose.position-(before+previousOffset);
         const float stickMagnitude=std::hypot(c.cabinMove[0],c.cabinMove[1]);
         if((!frame.menuOpen||c.handheldMenuFree)&&stickMagnitude>.2f&&dot(moved,moved)>.000001f&&now>=nextWalkReport){
@@ -2630,7 +3244,7 @@ uint16_t nativePlayerAction() noexcept{
         &&table==get<uintptr_t>(get<uintptr_t>(context+0x60)+0x18)
         &&index==get<uint32_t>(context+0x218)?action:0;
 }
-TravelMode nativeTravelMode() noexcept{
+TravelMode nativeTravelMode(uint16_t nativeAction) noexcept{
     // PlayerStatus's own Lua readers select this double-buffered local player
     // table (0x53c990 / 0x53ca40). Registration at 0x5547cc assigns ON_HORSE
     // bit 25 and ON_VEHICLE bit 26. No game status is written here.
@@ -2654,7 +3268,7 @@ TravelMode nativeTravelMode() noexcept{
             const auto difference=stateRoot-ownerRoot;
             if(!valid(Pose{{},difference})||dot(difference,difference)>4)break;
             if(owner!=playerOwner.load()||ridden!=get<uint16_t>(state+0xb6))continue;
-            const auto mode=travelModeFromPlayerStatus(flags,ridden);
+            const auto mode=travelModeFromPlayerStatus(flags,ridden,nativeAction);
             if(mode!=cached){std::ostringstream s;s<<"Native travel mode="<<static_cast<int>(mode)
                 <<" player="<<index<<" flags="<<std::hex<<flags[0]<<','<<flags[1];log(s.str());}
             cached=mode;sampledAt=now;return mode;

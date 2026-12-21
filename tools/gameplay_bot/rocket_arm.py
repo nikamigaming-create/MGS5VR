@@ -5,6 +5,7 @@ import time
 from .core import BotFault, atomic_json
 from .live import channel, rotate
 from .combat import mul
+from .idroid import device_orientation
 from .session import preserved_tracking_poses, _controller_pose
 
 
@@ -29,6 +30,8 @@ def inspect_flight(live):
         frame = state.get('rendered') or {}
         result['samples'].append({'phase': label, 'time': time.monotonic(),
             'guidance': frame.get('rocket_arm_guidance'), 'camera': frame.get('rocket_arm_camera'),
+            'socket': frame.get('rocket_arm_socket'), 'sample_ms': frame.get('sample_ms'),
+            'player_owner': frame.get('player_owner'), 'left_palm': frame.get('left_palm'),
             'view': frame.get('native_pose'), 'controls': state.get('controls'),
             'left_grip': frame.get('left_grip')})
         return frame.get('rocket_arm_guidance') is True
@@ -48,7 +51,7 @@ def inspect_flight(live):
             live.release()
             sample('before')
             live.execute({'op': 'pose', 'hand': 'left', 'position': [0., -.25, -.55],
-                'orientation': [.59974526894386, -.32601793907784127, .5887929828136983, .43282876425700023]})
+                'orientation': device_orientation()})
             left = {kind: _controller_pose(live, 'left', kind, 'local') for kind in ('grip', 'aim')}
             hold('ready', 1.)
             live.input([channel('right_grip'), channel('right_trigger')], .3, lease_seconds=.5)

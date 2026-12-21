@@ -2,7 +2,7 @@ param([Parameter(Mandatory=$true)][string]$OutputDir)
 $ErrorActionPreference='Stop'
 Import-Module Microsoft.PowerShell.Utility
 Import-Module Microsoft.PowerShell.Management
-Import-Module Microsoft.PowerShell.Archive
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 $root=Split-Path -Parent $PSScriptRoot
 $cache=Join-Path $root 'build/_deps/webview2'
 $archive=Join-Path $cache 'sdk.zip'
@@ -18,8 +18,20 @@ try {
     $mgsSdkDigest = [BitConverter]::ToString($mgsSdkHash.ComputeHash($mgsSdkStream)).Replace('-','')
 } finally { $mgsSdkHash.Dispose(); $mgsSdkStream.Dispose() }
 if ($mgsSdkDigest -ne $expected) { throw 'WebView2 SDK hash does not match the pinned release.' }
-# Re-extract from the verified archive, including headers and the license.
-Expand-Archive -LiteralPath $archive -DestinationPath $sdk -Force
+# Windows PowerShell can inherit a newer Archive module whose overwrite
+# overload requires .NET Core. Extract the four pinned inputs on both hosts.
+$package=[IO.Compression.ZipFile]::OpenRead($archive)
+try {
+    foreach ($name in @('lib/net462/Microsoft.Web.WebView2.Core.dll',
+                        'lib/net462/Microsoft.Web.WebView2.WinForms.dll',
+                        'runtimes/win-x64/native/WebView2Loader.dll','LICENSE.txt')) {
+        $entry=$package.GetEntry($name)
+        if (!$entry) { throw "WebView2 SDK is missing $name" }
+        $destination=Join-Path $sdk $name
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$destination,$true)
+    }
+} finally { $package.Dispose() }
 $core=Join-Path $sdk 'lib/net462/Microsoft.Web.WebView2.Core.dll'
 $forms=Join-Path $sdk 'lib/net462/Microsoft.Web.WebView2.WinForms.dll'
 $exe=Join-Path $OutputDir 'MGS5VR-FieldKit.exe'

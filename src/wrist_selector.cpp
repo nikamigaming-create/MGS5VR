@@ -5,6 +5,92 @@
 #include <string>
 
 namespace mgs5vr {
+WristSelectorImage makeWristKitImage(const WristKitFrame& frame){
+    if(frame.page==KitPage::hidden)return {};
+    const auto layout=kitPanel(frame.page,{},{});
+    const auto w=layout.pixelWidth,h=layout.pixelHeight;
+    WristSelectorImage image{w,h,std::vector<uint32_t>(size_t(w)*h)};
+    struct Canvas {
+        HDC dc{CreateCompatibleDC(nullptr)};HBITMAP bitmap{};HGDIOBJ prior{};
+        ~Canvas(){if(prior)SelectObject(dc,prior);if(bitmap)DeleteObject(bitmap);if(dc)DeleteDC(dc);}
+    } canvas;
+    const auto dc=canvas.dc;
+    if(!dc)return {};
+    BITMAPINFO info{};auto& header=info.bmiHeader;
+    header.biSize=sizeof(header);header.biWidth=LONG(w);header.biHeight=-LONG(h);
+    header.biPlanes=1;header.biBitCount=32;header.biCompression=BI_RGB;
+    void* pixels{};
+    canvas.bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&pixels,nullptr,0);
+    if(!canvas.bitmap||!pixels)return {};
+    canvas.prior=SelectObject(dc,canvas.bitmap);SetBkMode(dc,TRANSPARENT);
+    const auto fill=[&](KitRectangle r,COLORREF color){
+        RECT box{r.left,r.top,r.right,r.bottom};SetDCBrushColor(dc,color);
+        FillRect(dc,&box,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    };
+    const auto label=[&](const wchar_t* text,KitRectangle r,int size,COLORREF color,
+                         UINT alignment=DT_LEFT,int weight=FW_SEMIBOLD){
+        const auto font=CreateFontW(-size,0,0,0,weight,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Segoe UI");
+        if(!font)return;
+        const auto old=SelectObject(dc,font);SetTextColor(dc,color);
+        RECT box{r.left,r.top,r.right,r.bottom};
+        DrawTextW(dc,text,-1,&box,alignment|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
+        SelectObject(dc,old);DeleteObject(font);
+    };
+    constexpr auto mint=RGB(113,248,207),cream=RGB(248,240,216),muted=RGB(173,196,192);
+    constexpr auto dark=RGB(8,23,26),line=RGB(42,65,66),on=RGB(12,76,68),off=RGB(23,43,47);
+    const auto brackets=[&](KitRectangle r,COLORREF color){
+        for(bool right:{false,true})for(bool bottom:{false,true}){
+            const auto x=right?r.right-6:r.left,y=bottom?r.bottom-6:r.top;
+            fill({right?x-24:x,y,right?x+6:x+30,y+6},color);
+            fill({x,bottom?y-22:y,x+6,bottom?y+6:y+28},color);
+        }
+    };
+    if(frame.page==KitPage::tab){
+        const bool touch=frame.focus==KitKey::open;
+        fill({0,0,768,208},touch?on:dark);
+        for(int i=0;i<3;++i)fill({44+i*23,54,55+i*23,154},mint);
+        label(L"FIELD KIT",{148,0,602,202},86,cream,DT_LEFT,FW_BOLD);
+        label(L"\x203a",{596,-14,754,184},142,mint,DT_CENTER);
+        brackets({0,0,768,208},touch?cream:mint);
+    }else{
+        fill({0,0,kitWidth,kitHeight},dark);
+        fill({0,0,kitWidth,9},mint);
+        fill({0,10,kitWidth,134},RGB(14,34,37));
+        label(L"FIELD KIT",{48,10,690,134},70,cream,DT_LEFT,FW_BOLD);
+        for(int i=0;i<6;++i)fill({792+i*15,54,799+i*15,89},i<3?line:mint);
+        label(L"VR",{906,10,1012,134},39,mint,DT_CENTER,FW_BOLD);
+        const auto close=kitButton(KitKey::close);
+        fill(close,frame.focus==KitKey::close?on:off);
+        label(L"\x00d7",close,84,frame.focus==KitKey::close?mint:cream,DT_CENTER);
+        const auto row=[&](KitKey key,const wchar_t* name,const wchar_t* value,bool enabled,bool active=true){
+            const auto r=kitButton(key);
+            const bool hot=frame.focus==key,down=hot&&frame.pressed;
+            fill({26,r.bottom+8,1174,r.bottom+11},line);
+            label(name,{48,r.top,r.left-16,r.bottom},59,active?cream:muted);
+            fill(r,down?mint:enabled?on:off);
+            label(value,r,49,down?dark:enabled?mint:muted,DT_CENTER,FW_BOLD);
+            if(hot)brackets({r.left-7,r.top-6,r.right+7,r.bottom+6},mint);
+        };
+        const auto& s=frame.settings;
+        row(KitKey::holsters,L"Body holsters",s.holsters?L"ON":L"OFF",s.holsters);
+        row(KitKey::reload,L"Reload",s.reload?L"MANUAL":L"BUTTON",s.reload!=0);
+        row(KitKey::chamber,L"Cycle action",s.reload==2?L"ALWAYS":s.reload?L"ON EMPTY":L"AUTO",s.reload!=0,s.reload!=0);
+        row(KitKey::throwing,L"Hand throw",s.throwing?L"ON":L"OFF",s.throwing);
+        if(frame.saveFailed)
+            label(L"Could not save. Tap again.",{48,697,1158,794},45,RGB(255,193,109),DT_CENTER);
+        else if(frame.pending)
+            label(L"Release controls to apply",{48,697,1158,794},45,cream,DT_CENTER);
+        else{
+            label(L"Wrist menu",{48,697,704,794},48,cream);
+            label(s.picker?L"AVAILABLE":L"UNBOUND",{734,697,1158,794},42,s.picker?mint:muted,DT_CENTER,FW_BOLD);
+        }
+        brackets({0,0,kitWidth,kitHeight},mint);
+    }
+    GdiFlush();std::memcpy(image.bgra.data(),pixels,image.bgra.size()*sizeof(uint32_t));
+    for(auto& pixel:image.bgra)pixel|=0xff000000u;
+    return image;
+}
 WristSelectorImage makeWristSelectorImage(const EquipmentLabels& labels){
     constexpr int width=1440,height=320;
     WristSelectorImage image{width,height,std::vector<uint32_t>(width*height)};

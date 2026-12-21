@@ -1,4 +1,4 @@
-return function(godSource, interruptionSource, openSource)
+return function(godSource, interruptionSource, openSource, stowSource)
     local checks = 0
     local function check(value, reason) assert(value, reason); checks = checks + 1 end
     local function run(source, env)
@@ -105,6 +105,8 @@ return function(godSource, interruptionSource, openSource)
             openingEnv.Tpp = {IsHelicopter = function(id) return id == 7168 end}
         end
         if state.missingStart then openingEnv.TppUiCommand.StartMbDvcTerminal = nil end
+        if state.bonus then openingEnv.TppUiCommand.IsShowBonusPopup = function() return state.bonus end end
+        if state.failedRead then openingEnv.TppUiCommand.IsShowPopup = function() return nil end end
         local expectedSequence = state.sequence
         local result = run(openSource, openingEnv)
         check(openingEnv.vars.missionCode == state.mission and state.sequence == expectedSequence,
@@ -119,7 +121,10 @@ return function(godSource, interruptionSource, openSource)
     local flightResult, flightState = opening{posture = 'other', riddenHelicopter = true}
     check(flightResult == 'opened-flight' and flightState.open and flightState.starts == 1,
         'A fresh request aboard the exact field helicopter opens a new handset lease')
+    local numeric, numericState = opening{title = 0, popup = 0, prepared = 1, open = 0, helicopter = 0}
+    check(numeric == 'opened' and numericState.starts == 1, 'Numeric native flags admit a verified field opening')
     for _, changes in ipairs{{posture = 'other'}, {popup = true}, {saving = true}, {title = true},
+            {failedRead = true}, {prepared = 0}, {bonus = 1}, {bonus = true},
             {demo = true}, {prepared = false}, {helicopter = true}, {mission = 10010},
             {sequence = 'Seq_Demo_ArrivalInAfghanistan'}, {unregisteredHorse = true},
             {missingStart = true}, {open = true},
@@ -130,5 +135,80 @@ return function(godSource, interruptionSource, openSource)
         check(result == 'owner changed' and state.starts == 0,
             'Unavailable or changed native owner never starts the handset')
     end
+    local function stow(options)
+        local calls = {}
+        local state = {
+            type = type, stowAction = options.action, playerIndex = options.player,
+            requireCabin = options.cabin, completedGuideEligible = options.eligible,
+            vars = {missionCode = 40010}, gvars = {trm_fobTutorialState = options.fob},
+            mvars = {heliSpace_nowMissionListGuidance = options.guidance},
+            TppSequence = {GetCurrentSequenceName = function() return options.sequence or 'Seq_Game_MainGame' end},
+            TppMission = {IsHelicopterSpace = function() return options.heli end},
+            PlayerStatus = {SUBJECT = 56},
+            PlayerInfo = {GetLocalPlayerIndex = function() return 0 end,
+                AndCheckStatus = function(status) check(status[1] == 56, 'Read only the SUBJECT status'); return options.subject end},
+            TppUiCommand = {
+                IsMbDvcTerminalOpened = function() return options.open end,
+                IsShowPopup = function() return options.popup end,
+                CloseMbDvcTerminal = function() calls[#calls+1] = 'close' end,
+                StopMbDvcTerminal = function() calls[#calls+1] = 'stop' end,
+                SetTutorialMode = function(value) check(value == false, 'Release only'); calls[#calls+1] = 'release' end
+            }}
+        if options.bonus ~= nil then state.TppUiCommand.IsShowBonusPopup = function() return options.bonus end end
+        if options.missingStop then state.TppUiCommand.StopMbDvcTerminal = nil end
+        local reply = run(stowSource, state)
+        check(state.gvars.trm_fobTutorialState == options.fob, 'Stow never edits the saved lesson state')
+        return reply, table.concat(calls, ',')
+    end
+    local function expectStow(options, expected, expectedCalls)
+        local reply, calls = stow(options)
+        check(reply == expected and calls == expectedCalls, 'Stow result ' .. reply .. ' calls ' .. calls)
+    end
+    local acc = {action = 'close', player = 0, heli = 1, open = 1, popup = 0, subject = true}
+    expectStow(acc, 'requested', 'close')
+    acc.action = 'stop'
+    expectStow(acc, 'waiting player owner', '')
+    acc.subject = false
+    expectStow(acc, 'requested', 'stop')
+    acc.subject = nil
+    expectStow(acc, 'unknown owner', '')
+    acc.player = 1
+    expectStow(acc, 'different owner', '')
+    local guide = {action = 'guide', eligible = true, heli = true, open = true, popup = false, fob = 127}
+    expectStow(guide, 'released', 'release')
+    guide.action = 'stop'
+    expectStow(guide, 'completed guide closed', 'release,stop')
+    for _, changed in ipairs{{fob = 126}, {guidance = true}, {eligible = false}} do
+        local lesson = {}
+        for k,v in pairs(guide) do lesson[k] = v end
+        for k,v in pairs(changed) do lesson[k] = v end
+        expectStow(lesson, 'requested', 'stop')
+        lesson.action = 'guide'
+        expectStow(lesson, 'active guide', '')
+    end
+    guide.missingStop = true
+    expectStow(guide, 'unavailable', '')
+    guide.missingStop = false
+    guide.heli = 0
+    expectStow(guide, 'different owner', '')
+    guide.heli = true
+    guide.sequence = 'Seq_Game_WeaponCustomize'
+    expectStow(guide, 'different owner', '')
+    guide.sequence = nil
+    for _, action in ipairs{'guide', 'close', 'stop'} do
+        guide.action = action
+        guide.bonus = 1
+        expectStow(guide, 'already closed or overlay', '')
+        guide.bonus = false
+        guide.popup = nil
+        expectStow(guide, 'already closed or overlay', '')
+        guide.popup = 1
+        expectStow(guide, 'already closed or overlay', '')
+        guide.popup = false
+        guide.open = 0
+        expectStow(guide, 'already closed or overlay', '')
+        guide.open = true
+    end
+    expectStow({action = 'close', open = true, popup = false}, 'requested', 'close')
     return 'Native mod policy contracts passed: ' .. checks
 end

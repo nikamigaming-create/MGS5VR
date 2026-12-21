@@ -53,9 +53,9 @@ the original capture build/hash; a new instructional mapping is not a claim that
 the source take was recorded with that mapping. Videos have no controller inset
 or added in-frame instructional overlay.
 
-The current local candidate includes ten recorded action lessons, 26 recovered
-feature families and 55 tracked reports. It is not the completed historical tour
-or a certification that all reports pass. Controller geometry is Quest Touch
+When local recordings are absent, the launcher opens the interactive controls
+tour in place of the tape library. It uses saved bindings. The December 19
+build has no recorded lessons. Controller geometry is Quest Touch
 Plus; other device shapes need their own reviewed models.
 
 The following maintenance details also describe the retained classic window.
@@ -63,8 +63,8 @@ The following maintenance details also describe the retained classic window.
 ## Use it
 
 Extract the **complete release folder**, then open **MGS5VR-Launcher.exe**.
-Choose `mgsvtpp.exe` once with **Browse**; the path is remembered for your Windows
-user. **Install VR** invokes the existing version-checked TPP installer.
+Choose `mgsvtpp.exe` or `MgsGroundZeroes.exe` with **Browse**. The Field Kit remembers
+the selected game. **Install VR** checks the executable for that installation.
 **Launch** starts the selected game with its physical OpenXR runtime and Steam
 app identity. Steam must already be running and signed in. `Launch-Headset.cmd`
 is the equivalent command-file entry point. With **Keep current settings**,
@@ -123,9 +123,11 @@ and a running game are refused. No game executable, archive or save is modified.
 Imported binocular cache and diagnostic logs remain. It does not delete other
 mods. The transmission log shows actual installer output and recovery locations.
 
-Ground Zeroes remains clearly labeled as an incomplete native stereo experiment.
-Existing GZ installations can launch; new tracked first-person installation is
-disabled until its independent adapters are ready.
+Ground Zeroes 1.0.0.5 supports fresh tracked installation and updates. Select
+Quest Link for the wired headset. GZ uses its native canvas and Steam identity
+311340. It never applies TPP graphics presets. For a direct launch with both
+games installed, pass `-GameExe` and the full path to `MgsGroundZeroes.exe`
+to `Launch-Headset.cmd -MetaLink`. Without a path the script prefers saved TPP.
 
 ## Build
 

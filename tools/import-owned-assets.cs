@@ -38,6 +38,21 @@ internal static partial class OwnedAssets
     // cct is the game's collectible cassette; rdi is its collectible radio.
     static readonly ModelSpec[] Models =
     {
+        new ModelSpec("Assets/tpp/item/psi/Scenes/psi0_main0_def.fmdl", "ccbf31a786d8c59c48c8cdefb5091602626a92135d8092542f1a661a4062daeb"),
+        new ModelSpec("Assets/tpp/item/thm/Scenes/thm0_main0_def.fmdl", "78b8f668d46226a787d1653d648ae64d4294ddceb7342cc69b109b95309c5162"),
+        new ModelSpec("Assets/tpp/weapon/amo/Scenes/am00_main0_def.fmdl", "7ac09c920cbc96f93a04a0467640a04c9884c5ac18440c715779a4b2b0cbdfdc"),
+        new ModelSpec("Assets/tpp/weapon/put/Scenes/pt01_main0_def.fmdl", "f222e0fee311b9c96b103ee19af6070e469b190efc85b0a18105edb682c47de6"),
+        new ModelSpec("Assets/tpp/weapon/put/Scenes/pt02_main0_def.fmdl", "bc4a31b4a57d16c4a82d7506ba3980cba378882074d5cfbdb5bbb2b25d6f78c5"),
+        new ModelSpec("Assets/tpp/weapon/put/Scenes/pt03_main0_def.fmdl", "b5715b01139a6f2d9624ef34cf37eb8ea7b4cb94922a72e64fac21dfffdbcd76"),
+        new ModelSpec("Assets/tpp/weapon/put/Scenes/pt04_main0_def.fmdl", "e1cb2bab8c24756e8aed9998b62bad865ff2d59575407aef8b50f03703c40bb8"),
+        new ModelSpec("Assets/tpp/weapon/put/Scenes/pt05_main0_def.fmdl", "837d64292387de8dd05912dd4ccb7d969e4d9e22ef079444c5a6652918ff5963"),
+        new ModelSpec("Assets/tpp/weapon/put/Scenes/pt06_main0_def.fmdl", "f14e537dfc8c5736331e4681f6d79543d984d34ae3ed14a6f2be6365c3e59a9c"),
+        new ModelSpec("Assets/tpp/weapon/put/Scenes/pt07_main0_sta.fmdl", "6727855ffcc86f869199bc4f2602b06a7c7c660cde2286ca076e1634be029089"),
+        new ModelSpec("Assets/tpp/weapon/thr/Scenes/tr00_main0_def.fmdl", "495c2e5c938ce64a8334dc24840abee8e1a284131d56308dac302a7e29920096"),
+        new ModelSpec("Assets/tpp/weapon/thr/Scenes/tr01_main0_def.fmdl", "2dd056253ad91143306987f7378cb0f433c076896052edddcfd8d22aad1c31fd"),
+        new ModelSpec("Assets/tpp/weapon/thr/Scenes/tr02_main0_def.fmdl", "547632febfa426adef25197a418d0ecc69971bd9b061dabcc0d89569423e591b"),
+        new ModelSpec("Assets/tpp/weapon/thr/Scenes/tr03_main1_def.fmdl", "a2fe424834a8cd83e65911e68e694d341d98101ea5e71825c3c30741bb8f823a"),
+        new ModelSpec("Assets/tpp/weapon/thr/Scenes/tr05_main0_def.fmdl", "3638cc17b8dc7a900fa8dac5be03aa13cb60d04991ca3ba6602de36f32a58f66"),
         new ModelSpec("Assets/tpp/item/tel/Scenes/tel0_main0_def.fmdl", "935739377e6e0b14eb7186e778e265e65c8e2f66d97b8909d74725800eb21011"),
         new ModelSpec("Assets/tpp/item/cct/Scenes/cct0_main1_def.fmdl", "58512a084176bbbc4a2f496d7d36d70aa1f33f4b67455120bb2328bff7ee1a98"),
         new ModelSpec("Assets/tpp/item/rdi/Scenes/rdi0_main0_def.fmdl", "3681e86a1b611cc33bc67d756b815d4899147532a3417d78e510cd20eda54028"),
@@ -47,6 +62,23 @@ internal static partial class OwnedAssets
         "7fd7f6e5c981a957ede9f8113d334c67f5ef706766be7f84a79a41e6fb9bfdd5");
     static readonly TextureSpec[] Textures =
     {
+        new TextureSpec("Assets/tpp/weapon/flt/Pictures/fl01_main0_def_c00_bsm.dds", "2e77fb8336802bc8464894c11b5a032c50a74d81babbcad40354b241a21ff5c2", 0x1569df1fae76e947UL, 0xb2c1df1fae76e947UL, 0xb571df1fae76e947UL, 0x5719df1fae76e947UL),
+        new TextureSpec("Assets/tpp/item/psi/Pictures/psi0_main0_def_c00_bsm.dds", "bc8afc1137b2014a23c7b5f7f1099dc941630523c6ac0898e1537812b8208dcd", 0x15684e1cfd372997UL, 0xb2c04e1cfd372997UL, 0xb5704e1cfd372997UL, 0x57184e1cfd372997UL),
+        new TextureSpec("Assets/tpp/item/thm/Pictures/thm0_main0_def_c00_bsm.dds", "e28faf97923c7e2fb0b08d38675be40d84ac9846e393afd777bf4c3f83cc8a36", 0x156ac298508a7958UL, 0xb2c2c298508a7958UL, 0xb572c298508a7958UL, 0x571ac298508a7958UL),
+        new TextureSpec("Assets/tpp/weapon/amo/Pictures/am00_main0_def_c00_bsm.dds", "66ac5a1c0272b23af12cd1d3b462f02a8efdb9d23f27fc54eed707a393bd5334", 0x156b3e74a2414eb9UL, 0xb2c33e74a2414eb9UL, 0xb5733e74a2414eb9UL, 0x571b3e74a2414eb9UL),
+        new TextureSpec("Assets/tpp/weapon/put/Pictures/pt01_main0_def_c00_bsm.dds", "f42c893ae41349ac3260116956942ffa63c9e358167a2ca782941970363c1ae3", 0x156a18b6f3a2d2afUL, 0xb2c218b6f3a2d2afUL, 0xb57218b6f3a2d2afUL, 0x571a18b6f3a2d2afUL),
+        new TextureSpec("Assets/tpp/weapon/put/Pictures/pt02_main0_def_c00_bsm.dds", "03387ba4f9636d0cd08226d1c9f375d6afa23d3643e8bc49f84940536f350bd2", 0x156aafbcf40551d2UL, 0xb2c2afbcf40551d2UL, 0xb572afbcf40551d2UL, 0x571aafbcf40551d2UL),
+        new TextureSpec("Assets/tpp/weapon/put/Pictures/pt03_main0_def_c00_bsm.dds", "dcefbabce9ee05d2a06e6104b4f2b83d40e3fa9bced444721c38b16719051dc7", 0x156b5e27114c3f13UL, 0xb2c35e27114c3f13UL, 0xb5735e27114c3f13UL, 0x571b5e27114c3f13UL),
+        new TextureSpec("Assets/tpp/weapon/put/Pictures/pt04_main0_def_c00_bsm.dds", "da894aad5868915ba8137c1ff5c439b7f802102d92fdc0912499b344cbe63667", 0x156b2a0e8dd458e6UL, 0xb2c32a0e8dd458e6UL, 0xb5732a0e8dd458e6UL, 0x571b2a0e8dd458e6UL),
+        new TextureSpec("Assets/tpp/weapon/put/Pictures/pt05_main0_def_c00_bsm.dds", "4d4b00113597b1d0b588c9bb79da6d73eabd542f3db2617d1d6ade9eea6e3e69", 0x15680a96252895e3UL, 0xb2c00a96252895e3UL, 0xb5700a96252895e3UL, 0x57180a96252895e3UL),
+        new TextureSpec("Assets/tpp/weapon/put/Pictures/pt06_main0_def_c00_bsm.dds", "7e1a7f4e0a2d9ff7127725bdf50dcb0c5159b68f586f6d2b5602bcf2644c5357", 0x1568781057f492dcUL, 0xb2c0781057f492dcUL, 0xb570781057f492dcUL, 0x5718781057f492dcUL),
+        new TextureSpec("Assets/tpp/weapon/put/Pictures/pt07_main0_def_c00_bsm.dds", "b9e446c37e0cdbcc161cabb1347c83e20b2241213b24709b2a16644d934df245", 0x156a767e52dfde24UL, 0xb2c2767e52dfde24UL, 0xb572767e52dfde24UL, 0x571a767e52dfde24UL),
+        new TextureSpec("Assets/tpp/weapon/thr/Pictures/tr00_main0_def_c00_bsm.dds", "7b3d2a43035c986464a030aa8f7891fedb947e2ffe30fdfc14861813c5eb5557", 0x1568add57954d3dfUL, 0xb2c0add57954d3dfUL, 0xb570add57954d3dfUL, 0x5718add57954d3dfUL),
+        new TextureSpec("Assets/tpp/weapon/thr/Pictures/tr01_main0_def_c00_bsm.dds", "05ecb01e174dc9587dd39121856828a7cc5851b43a7fd5e7f5b0ddeb40b60e2a", 0x1569767950c00649UL, 0xb2c1767950c00649UL, 0xb571767950c00649UL, 0x5719767950c00649UL),
+        new TextureSpec("Assets/tpp/weapon/thr/Pictures/tr02_main0_def_c00_bsm.dds", "9676c2f14955f37fa16a59ffeb3d9e7b9a2db16d6f881171acfdde3c7f64888c", 0x1568d0571ea09129UL, 0xb2c0d0571ea09129UL, 0xb570d0571ea09129UL, 0x5718d0571ea09129UL),
+        new TextureSpec("Assets/tpp/weapon/thr/Pictures/tr03_main1_def_c00_bsm.dds", "325831f661239c53b08bc2863e348f186b273a50861d344ec794fd08b6de5efb", 0x15687273e958f7beUL, 0xb2c07273e958f7beUL, 0xb5707273e958f7beUL, 0x57187273e958f7beUL),
+        new TextureSpec("Assets/tpp/weapon/thr/Pictures/tr05_main0_def_c00_bsm.dds", "cf7a5e9e621d94086f7e43f4a15fa643e48700c39d11c0c6bffbf2ec09e2989f", 0x1569d84795bb4f2aUL, 0xb2c1d84795bb4f2aUL, 0xb571d84795bb4f2aUL),
+        new TextureSpec("Assets/tpp/item/cbx/Pictures/cbx0_main0_def_c00_bsm.dds", "6f9b865fe56eb5964c94a209f1c9e785c5c32a295266a25d33870873676e9184", 0x15692cbaed90ba81UL, 0xb2c12cbaed90ba81UL, 0xb5712cbaed90ba81UL, 0x57192cbaed90ba81UL),
         new TextureSpec("Assets/tpp/chara/sna/Pictures/sna0_face1_def_bsm.dds", "adf9bcee7dd55b3d5ebe524f0aa6e0d060cfca8dec540223014f9df5c4299ade",
             0x15690f74ae4ad3adUL, 0xb2c10f74ae4ad3adUL, 0xb5710f74ae4ad3adUL, 0x57190f74ae4ad3adUL),
         new TextureSpec("Assets/tpp/item/tel/Pictures/tel0_main0_def_c00_bsm.dds", "7cb40d536f37faa66d8153ef04afe6a23331d5bce45908dc7aa3f63558f566b3",
@@ -453,8 +485,24 @@ internal static partial class OwnedAssets
         {
         var package = ReadArchive(Path.Combine(game, "master", "chunk0.dat"), Package)[Package];
         var wanted = new HashSet<ulong>(Textures.SelectMany(texture => texture.Streams.Concat(new[] { texture.Base })));
+        wanted.Add(0xb57104d2b0b5fc23UL); wanted.Add(0x571904d2b0b5fc23UL);
         var textureArchive = ReadArchive(Path.Combine(game, "master", "texture0.dat"), wanted.ToArray());
         foreach (var model in Models) outputs.Add(SafeTarget(destination, model.Path), ReadModel(package, model));
+        ImportReloadModels(game, destination, outputs);
+        // The handgun base map and first mip stream are packed in its FOVA PFTX.
+        const ulong receiverPackage = 0x5228c5eeab7f5296UL, materialPackage = 0xb2f950e26d479c8cUL;
+        var handgun = ReadArchive(Path.Combine(game, "master", "chunk1.dat"), receiverPackage, materialPackage);
+        var receiver = new ModelSpec("Assets/tpp/weapon/hag/Scenes/hg10_main0_def.fmdl",
+            "e888b69d2ef179ae11722b289419beb1ab4e0822f2d991eac7bc2e4cea297495");
+        outputs.Add(SafeTarget(destination, receiver.Path), ReadModel(handgun[receiverPackage], receiver));
+        var paint = new TextureSpec("Assets/tpp/weapon/hag/Pictures/hg10_main0_def_c00_bsm.dds",
+            "a71976a5870a865cb14dca2e632acd1c468a3ad44d1b9eabd4846cbf82f1b91f",
+            0x156904d2b0b5fc23UL, 0xb2c104d2b0b5fc23UL, 0xb57104d2b0b5fc23UL, 0x571904d2b0b5fc23UL);
+        var packed = handgun[materialPackage];
+        Require(Hash(packed) == "6cfdbea6ec520571b29124d0c4d0bac1b8e2fdb8c5ebe151a4cb32092f7b3e7b", "Unsupported handgun material package");
+        textureArchive.Add(paint.Base, Slice(packed, 96, 208));
+        textureArchive.Add(paint.Streams[0], Slice(packed, 304, 0x74c0));
+        outputs.Add(SafeTarget(destination, paint.Path), DecodeTexture(textureArchive, paint));
         const ulong facePackageId = 0x52282a5f83a94178UL;
         var facePackage = ReadArchive(Path.Combine(game, "master", "chunk0.dat"), facePackageId)[facePackageId];
         outputs.Add(SafeTarget(destination, EyepatchModel.Path), ReadModel(facePackage, EyepatchModel));

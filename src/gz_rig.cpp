@@ -26,7 +26,6 @@ std::atomic_bool enabled{};
 std::atomic_uintptr_t bodyBinding{};
 std::mutex publicationMutex;
 uintptr_t sceneCamera{};
-uint64_t observedAt{};
 GzPlayerHead observed;
 std::array<HandPresentationCache,2> handCache;
 std::array<ArmTwistState,2> twists;
@@ -170,7 +169,7 @@ uintptr_t aimUpdate(void* raw){
 }
 struct Restore {
     uintptr_t rotations{},positions{};uint16_t count{};
-    std::array<Quat,512> q{};std::array<V4,512> p{};
+    std::array<Quat,gzRigBoneCount> q{};std::array<V4,gzRigBoneCount> p{};
     ~Restore(){if(count){
         std::memcpy(reinterpret_cast<void*>(rotations),q.data(),count*16u);
         std::memcpy(reinterpret_cast<void*>(positions),p.data(),count*16u);
@@ -186,19 +185,21 @@ bool owned(uintptr_t driver,uintptr_t binding){
 bool solve(uintptr_t driver,uintptr_t binding,Restore& restore,bool& barrelReady,uintptr_t& heldPoint){
     const auto skeleton=get<uintptr_t>(driver+0x10);
     const auto count=get<uint16_t>(skeleton+0x48);
-    if(!skeleton||count!=138||get<int16_t>(skeleton+0x4a)!=0||get<uint32_t>(skeleton+0x60)!=0)return false;
+    if(!skeleton||count!=gzRigBoneCount||get<int16_t>(skeleton+0x4a)!=0||get<uint32_t>(skeleton+0x60)!=0)return false;
     const auto qo=get<uint32_t>(skeleton+0x58),po=get<uint32_t>(skeleton+0x5c);
-    if(qo<0x90||po<qo+count*16u||po>0x10000)return false;
-    std::array<Quat,512> q{};std::array<V4,512> p{};
-    std::array<int32_t,512> parents{};std::array<uint32_t,512> names{};
+    if(qo<0x90||qo>0x10000||po<qo+count*16u||po>0x10000)return false;
+    std::array<Quat,gzRigBoneCount> q{};std::array<V4,gzRigBoneCount> p{};
+    std::array<uint32_t,gzRigBoneCount> names{};
+    GzHierarchy hierarchy;
+    const auto& parents=hierarchy.parents;
+    const auto& bones=hierarchy.records;
     const auto parentRecords=get<uintptr_t>(observed.model+0xf0);
-    if(!copy(skeleton+qo,q.data(),count*16u)||!copy(skeleton+po,p.data(),count*16u)
-       ||!copy(get<uintptr_t>(observed.model+0xe8),names.data(),count*4u))return false;
+    if(!hierarchy.load(parentRecords,copy)||!copy(skeleton+qo,q.data(),sizeof(q))
+       ||!copy(skeleton+po,p.data(),sizeof(p))
+       ||!copy(get<uintptr_t>(observed.model+0xe8),names.data(),sizeof(names)))return false;
     const auto bone=[&](size_t i){return Pose{q[i],{p[i].x,p[i].y,p[i].z}};};
     const auto put=[&](size_t i,Pose v){q[i]=v.orientation;p[i].x=v.position.x;p[i].y=v.position.y;p[i].z=v.position.z;};
-    for(size_t i=0;i<count;++i){
-        if(!read(parentRecords+i*32,parents[i])||parents[i]<-1||parents[i]>=static_cast<int32_t>(i)||!valid(bone(i)))return false;
-    }
+    for(size_t i=0;i<count;++i)if(!valid(bone(i)))return false;
     if(names[4]!=0xc3a88a1b||names[8]!=0x3e2d77e5||names[12]!=0x38b1433c
        ||names[24]!=0x16288b3b||names[34]!=0x83c7c2bb||names[40]!=0x82706889||names[50]!=0x37bbdc2c
        ||parents[6]!=5||parents[7]!=6||parents[8]!=7||parents[10]!=9||parents[11]!=10||parents[12]!=11
@@ -264,13 +265,13 @@ bool solve(uintptr_t driver,uintptr_t binding,Restore& restore,bool& barrelReady
         &&!frame.menuWorldQuad&&!frame.controllers.nativeGamepad?idroidPoint(driver):0;
     const bool idroidHeld=devicePoint&&matchesNativeIdroidLeftHand({names.data(),count},{parents.data(),count});
     if(idroidHeld)for(const auto& joint:nativeIdroidLeftHand){
-        const auto offset=get<Vec3>(parentRecords+joint.bone*32+16);
+        const auto offset=bones[joint.bone].translation;
         const auto difference=offset-joint.local.position;
         // Owned GZ hand translations match the native cinematic contact.
         // Preserve GZ's own lengths even when applying those rotations.
         if(!valid(Pose{{},offset})||dot(difference,difference)>.000001f)return false;
     }
-    std::array<bool,512> changed{};
+    std::array<bool,gzRigBoneCount> changed{};
     std::array<bool,2> tracked{};
     constexpr std::array<size_t,2> wrists{8,12},index{24,40},little{34,50};
     std::array<Pose,2> palmFromWrist{};
@@ -333,7 +334,7 @@ bool solve(uintptr_t driver,uintptr_t binding,Restore& restore,bool& barrelReady
                 frame.controllers.supportGripRadius,frame.controllers.supportDetachRadius);
             if(supportAttached)target=contact;
         }
-        const ArmBasis basis{get<Vec3>(parentRecords+(wrist-1)*32+16),get<Vec3>(parentRecords+wrist*32+16)};
+        const ArmBasis basis{bones[wrist-1].translation,bones[wrist].translation};
         for(const auto axis:{basis.upperAxis,basis.forearmAxis})
             if(!valid(Pose{{},axis})||std::abs(axis.y)+std::abs(axis.z)>.001f
                ||(side?-axis.x:axis.x)<.2f||(side?-axis.x:axis.x)>.35f)return false;
@@ -359,7 +360,7 @@ bool solve(uintptr_t driver,uintptr_t binding,Restore& restore,bool& barrelReady
             if(dot(gap,gap)>.12f*.12f){binocularSupport=false;frame.controllers.optic.pose.supportHeld=false;}
         }
     }
-    std::array<Pose,512> deltas{};
+    std::array<Pose,gzRigBoneCount> deltas{};
     for(size_t i=0;i<count;++i)if(changed[i])deltas[i]=compose(bone(i),inverse(nativeBone(i)));
     for(size_t i=0;i<count;++i)if(!changed[i]){
         auto ancestor=parents[i];while(ancestor>=0&&!changed[static_cast<size_t>(ancestor)])ancestor=parents[static_cast<size_t>(ancestor)];
@@ -406,7 +407,7 @@ bool solve(uintptr_t driver,uintptr_t binding,Restore& restore,bool& barrelReady
             const auto i=fingers[side][finger]+joint;
             const auto anchor=joint?i-1:finger>=3?(side?46u:30u):wrists[side];
             if(parents[i]!=static_cast<int32_t>(anchor))return false;
-            const auto offset=get<Vec3>(parentRecords+i*32+16);
+            const auto offset=bones[i].translation;
             if(!valid(Pose{{},offset})||dot(offset,offset)<.000025f||dot(offset,offset)>.015f)return false;
             auto curl=freeFingerCurl(static_cast<unsigned>(finger),hand.trigger,hand.squeeze,
                 hand.triggerTouched,hand.thumbTouched,frame.controllers.handRestCurl,frame.controllers.handTouchCurl);
@@ -418,7 +419,7 @@ bool solve(uintptr_t driver,uintptr_t binding,Restore& restore,bool& barrelReady
     }
     if(idroidHeld&&tracked[0]){
         for(const auto& joint:nativeIdroidLeftHand)
-            put(joint.bone,compose(bone(joint.parent),Pose{joint.local.orientation,get<Vec3>(parentRecords+joint.bone*32+16)}));
+            put(joint.bone,compose(bone(joint.parent),Pose{joint.local.orientation,bones[joint.bone].translation}));
         frame.idroidDevice=compose(*root,compose(bone(8),nativeIdroidLeftBodyInWrist));
         frame.idroidDeviceTracked=valid(frame.idroidDevice);
         if(frame.idroidDeviceTracked)heldPoint=devicePoint;
@@ -426,7 +427,8 @@ bool solve(uintptr_t driver,uintptr_t binding,Restore& restore,bool& barrelReady
     // Native skeleton Q/P are temporary inputs. The original publisher makes
     // the world palette and held attachments, then Restore returns animation
     // to its authored pose. Legs and position.w remain unchanged.
-    if(!headCamera().publishRigFrame(sceneCamera,observed.entity,source,frame))return false;
+    if(get<uintptr_t>(observed.model+0xf0)!=parentRecords||get<uintptr_t>(driver+0x10)!=skeleton
+       ||!headCamera().publishRigFrame(sceneCamera,observed.entity,source,frame))return false;
     static bool aimedReported{};
     if(frame.weaponRig.muzzleSolved&&!aimedReported){aimedReported=true;log("GZ native muzzle socket aligned through tracked firing wrist");}
     restore.rotations=skeleton+qo;restore.positions=skeleton+po;restore.q=originalQ;restore.p=originalP;restore.count=count;
@@ -466,15 +468,18 @@ uintptr_t skin(void* driver,void* binding){
 }
 void observeGzRigCamera(uintptr_t identity,const std::optional<GzPlayerHead>& player){
     std::lock_guard lock(publicationMutex);
-    if(player){sceneCamera=identity;observed=*player;observedAt=steadyMilliseconds();bodyBinding.store(player->model+0xa0);}
-    else{bodyBinding.store(0);sceneCamera=0;observed={};observedAt=0;}
+    if(player){sceneCamera=identity;observed=*player;bodyBinding.store(player->model+0xa0);}
+    else{bodyBinding.store(0);sceneCamera=0;observed={};}
+}
+std::optional<GzMenuState> gzMenuState() noexcept{
+    if(!enabled.load())return {};
+    return readGzMenuState(image,copy);
 }
 GzInputState gzInputState() noexcept{
     GzInputState state;
     if(!enabled.load())return state;
     state.enabled=true;
     state.menu=readGzMenuState(image,copy);
-    std::lock_guard lock(publicationMutex);
     // Input ownership follows the native player registry, not the cadence of
     // skin/camera publication. A slow rendered frame must not stow an equipped
     // optic or change the effective controls context. Pose consumers retain
@@ -483,8 +488,13 @@ GzInputState gzInputState() noexcept{
     const auto entry=registry?get<uintptr_t>(registry+0x128):0;
     const auto player=entry?get<uintptr_t>(entry+0x150):0;
     const auto entity=player?get<uintptr_t>(player+0x38):0;
-    state.player=sceneCamera&&entity&&entity==observed.entity;
-    if(state.player)state.basicAction=readGzBasicAction(image,observed.entity,copy);
+    if(entity){
+        std::lock_guard lock(publicationMutex);
+        if(sceneCamera&&entity==observed.entity){
+            state.camera=sceneCamera;state.playerOwner=entity;
+        }
+    }
+    if(state.playerOwner)state.basicAction=readGzBasicAction(image,state.playerOwner,copy);
     return state;
 }
 void installGzRig(uintptr_t base){

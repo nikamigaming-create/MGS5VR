@@ -31,6 +31,7 @@ HMODULE proxyModule{};
 std::atomic_bool stopRequested{};
 std::atomic<HANDLE> workerHandle{};
 HANDLE wakeWorker{};
+HANDLE factoryReady{};
 
 // GZ's original launcher remains attached to the game. XR runtimes can start
 // their own short-lived helpers; those must not become debuggees of that
@@ -210,7 +211,7 @@ DWORD WINAPI initialize(void*){
             log(enableNativeFrameRate(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)))
                 ?"Native variable frame rate enabled; producer capped at 120 FPS for the 90 Hz target"
                 :"Native frame-rate signatures differ; original limiter retained");
-        installCaptureHook(mailbox,
+        installCaptureHook(mailbox,factoryReady,
             target->nativeAdapter
                 &&GetPrivateProfileIntW(L"optics",L"binocular_native_material",0,ini.c_str())==1,
             target->nativeAdapter
@@ -232,6 +233,7 @@ DWORD WINAPI initialize(void*){
             }catch(const std::exception& e){log(std::string("Camera observer unavailable: ")+e.what());}
         }
         try{installGamepadHook();}catch(const std::exception& e){log(std::string("XR gamepad unavailable: ")+e.what());}
+        if(target->nativeAdapter)installNativeFootStop();
         if(target->nativeAdapter)
             try{installVehicleWeaponInput(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)));}
             catch(const std::exception& e){log(std::string("Vehicle firearm input unavailable: ")+e.what());}
@@ -295,7 +297,17 @@ void startMod() noexcept {
                 reinterpret_cast<LPCWSTR>(&initialize),&pinned))return;
             // The first game import call happens outside loader lock. Do no graphics/XR work in DllMain.
             wakeWorker=CreateEventW(nullptr,TRUE,FALSE,nullptr);
-            workerHandle.store(CreateThread(nullptr,0,initialize,nullptr,0,nullptr));
+            factoryReady=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+            const auto worker=CreateThread(nullptr,0,initialize,nullptr,0,nullptr);
+            workerHandle.store(worker);
+            // FOX creates its swapchain during startup. Let the factory
+            // observer install before returning, never wait for a game frame.
+            // Disabled or unsupported profiles exit the worker immediately.
+            if(worker&&factoryReady){
+                const HANDLE handles[]{factoryReady,worker};
+                if(WaitForMultipleObjects(2,handles,FALSE,5000)==WAIT_TIMEOUT)
+                    mgs5vr::log("Factory initialization timed out; continuing native startup");
+            }
         });
     }catch(...){}
 }

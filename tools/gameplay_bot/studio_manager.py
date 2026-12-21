@@ -59,6 +59,9 @@ def inspect_camera_manager(live, policy, seconds=120.):
     def trigger(hand):
         renew();live.input([{'hand':h,'component':'Grip','value':1.} for h in held]
             +[{'hand':hand,'component':'Trigger','value':1.}],.13,lease_seconds=5.)
+        # input() schedules the lease and returns immediately. Leave the
+        # trigger down for the requested interval before releasing it.
+        time.sleep(.13)
         live.release(keep=tuple((h,'Grip',None) for h in held));time.sleep(.12)
     def checkpoint(label):
         renew();s=observe();eyes=live.capture(label,static_grips=bool(held));renew()
@@ -71,7 +74,10 @@ def inspect_camera_manager(live, policy, seconds=120.):
         trigger('left')
     def approach(target):
         start=live.text_result(live.call('get_head_pose',{'base_space':'local'}))['pose']
-        position=[a+b for a,b in zip(target['position'],[0.,.55,.35])]
+        space=studio()['room']
+        x=compose(inverse_pose(space),target)['position'][0]
+        offset=rotate(space['orientation'],[min(.0,.46-x),.48,.35])
+        position=[a+b for a,b in zip(target['position'],offset)]
         end={'position':position,'orientation':pointing([a-b for a,b in zip(target['position'],position)])}
         delta=[a-b for a,b in zip(position,start['position'])]
         saved={h:_controller_pose(live,h,'grip','local') for h in ('left','right')}
@@ -84,7 +90,10 @@ def inspect_camera_manager(live, policy, seconds=120.):
             time.sleep(.03)
         time.sleep(.25)
     def key(index):
-        v=studio();p=shifted(v['keyboard'],[(index%11-5)*.045,(.5-index//11)*.045,.25])
+        v=studio()
+        offset=([-.128 if index==33 else .128,-.090,.25] if v['confirm_paper'] else
+                [(index%11-5)*.045,(.5-index//11)*.045,.25])
+        p=shifted(v['keyboard'],offset)
         aim('right',compose(v['room'],p));trigger('right')
     with preserved_tracking_poses(live):
         try:

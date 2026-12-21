@@ -15,7 +15,9 @@ function Get-ItemProperty {
 }
 function Start-Process {
     param([string]$FilePath,[string]$WorkingDirectory,[string]$WindowStyle,[switch]$PassThru)
-    if ($FilePath -notin @((Join-Path $mgsFixture 'mgsvtpp.exe'),'steam://rungameid/311340')) { throw 'Unexpected launch' }
+    if ($FilePath -ne $expectedGame) { throw "Unexpected game launch $FilePath" }
+    if ($env:SteamAppId -ne $expectedId -or $env:SteamGameId -ne $expectedId) { throw 'Wrong Steam game identity' }
+    if ($env:XR_RUNTIME_JSON -ne (Join-Path $mgsFixture 'headset.json')) { throw 'Lost headset runtime' }
     $mgsLaunches.Count++
     return [pscustomobject]@{Id=456}
 }
@@ -66,8 +68,12 @@ try {
     Assert ($mgsHigh.graphics.videoout_setting.width -eq 5120 -and $mgsHigh.graphics.videoout_setting.height -eq 4096) 'High-resolution Apply did not persist both dimensions.'
     Assert ($mgsHigh.graphics.videoout_setting.window_mode -eq 'FlexibleWindowed') 'High resolution lost the native arbitrary-size mode.'
     $mgsSaved=[IO.File]::ReadAllText($mgsConfig)
+    $expectedGame=$mgsExe; $expectedId='287700'
     & $mgsTool -Mode Launch -GameExe $mgsExe -Preset Current
     Assert ($mgsLaunches.Count -eq 1) 'Launch did not use the physical headset launcher.'
+    $expectedGame=$mgsGz; $expectedId='311340'
+    & $mgsTool -Mode Launch -GameExe $mgsGz -Preset Current
+    Assert ($mgsLaunches.Count -eq 2) 'Ground Zeroes did not use the physical headset launcher.'
     Assert ([IO.File]::ReadAllText($mgsConfig) -ceq $mgsSaved) 'Current preset edited graphics.'
     # Exercise the simulator wrapper too: it previously replaced FlexibleWindowed
     # with Windowed after Apply succeeded, silently losing the requested canvas.

@@ -235,7 +235,7 @@ struct Binding {
     bool equipment{};
     uintptr_t service{},itemInterface{};
     uint32_t itemIndex{};
-    bool backWeapon{},opticReticle{};
+    bool backWeapon{},opticReticle{},manualAmmo{};
     uintptr_t custom{};
     uint64_t resourceCode{};
     uint32_t assembly{},part{};
@@ -255,17 +255,19 @@ bool names(uintptr_t model,std::array<uint32_t,128>& result,uint16_t& count){
 bool owned(const Binding& b){
     if(get<uintptr_t>(b.owner)!=base+0x23b8218||get<uintptr_t>(b.owner+0x370)!=b.character
         ||get<uintptr_t>(b.character)!=base+0x2295210)return false;
-    if(b.equipment||b.backWeapon||b.opticReticle){
+    if(b.equipment||b.backWeapon||b.opticReticle||b.manualAmmo){
         const auto component=get<uintptr_t>(b.character+0x80);
         if(get<uintptr_t>(component)!=base+0x23b3e80||get<uintptr_t>(component+8)!=b.character
             ||get<uintptr_t>(component+0x60)!=b.service||get<uintptr_t>(b.service)!=base+0x234b840
             ||get<uintptr_t>(b.itemInterface)!=base+0x22e2970)return false;
-        if(b.backWeapon||b.opticReticle){
+        if(b.backWeapon||b.opticReticle||b.manualAmmo){
             if(!resolveWeaponPart||get<uintptr_t>(b.service+0xf0)!=b.custom
                 ||get<uintptr_t>(b.custom)!=base+0x233ad90
                 ||get<uintptr_t>(base+0x233ad90+0x10)!=base+0xd45930
                 ||(b.opticReticle?(b.assembly>5||(b.part!=6&&b.part!=7)):
-                    ((b.assembly!=1&&b.assembly!=4)||b.part>11)))return false;
+                    (b.manualAmmo?(b.assembly>5||!b.part||b.part>11||b.itemIndex!=b.assembly*3
+                        ||b.itemInterface!=get<uintptr_t>(b.custom+0x80)):
+                        ((b.assembly!=1&&b.assembly!=4)||b.part>11))))return false;
             uint32_t index{};
             if(resolveWeaponPart(reinterpret_cast<void*>(b.custom),b.assembly,b.part,&index)!=b.itemInterface
                 ||index!=b.itemIndex)return false;
@@ -277,6 +279,7 @@ bool owned(const Binding& b){
             ||get<uintptr_t>(b.model)!=base+0x20f4d90)return false;
         const auto code=get<uint64_t>(b.model+0x120);
         if(b.opticReticle)return code==mgs5vr::nativeSt02Model;
+        if(b.manualAmmo)return code==b.resourceCode&&mgs5vr::findAmmo(code);
         if(b.backWeapon)return code==b.resourceCode;
         return std::find(nvgModels.begin(),nvgModels.end(),code)!=nvgModels.end();
     }
@@ -478,7 +481,7 @@ void conceal(Binding candidate){
         slot=std::find_if(hidden.begin(),hidden.end(),[](const auto& b){return !b.model;});
         if(slot==hidden.end())return;
         *slot=candidate;
-        mgs5vr::log(candidate.backWeapon?"First-person stowed back weapon concealed; native draw/equip and shadow retained":candidate.equipment?"First-person NVG goggles hidden before draw preparation; native vision filter and shadow retained":candidate.headOnly?"Integrated player head subtree hidden from main view; native body and shadow retained":candidate.hideArms?"Front-end player arms hidden before draw preparation; native shadow retained":candidate.body?"First-person player body hidden from main view; native shadow retained":"First-person player head hidden from main view; native shadow retained");
+        mgs5vr::log(candidate.manualAmmo?"Magazine detached from the active native assembly":candidate.backWeapon?"First-person stowed back weapon concealed; native draw/equip and shadow retained":candidate.equipment?"First-person NVG goggles hidden before draw preparation; native vision filter and shadow retained":candidate.headOnly?"Integrated player head subtree hidden from main view; native body and shadow retained":candidate.hideArms?"Front-end player arms hidden before draw preparation; native shadow retained":candidate.body?"First-person player body hidden from main view; native shadow retained":"First-person player head hidden from main view; native shadow retained");
     }
     std::array<uint32_t,128> groups{};uint16_t count{};
     if(!names(candidate.model,groups,count))return;
@@ -512,7 +515,7 @@ void publishFullBodyVisibility(uintptr_t owner,uintptr_t model,bool ready) noexc
     const auto frame=ready&&fullBodyRequested.load()&&!nativeSortiePreviewActive()
         ?headCamera().publishedRigFrame(steadyMilliseconds()):std::nullopt;
     FullBodyReady candidate{};
-    if(frame&&frame->applied&&frame->body.valid&&frame->controllers.fullBody
+    if(frame&&frame->applied&&frame->body.valid&&frame->controllers.drawsFullBody()
        &&owner&&model&&frame->playerOwner==owner&&frame->activation
        &&frame->controllers.referenceEpoch&&frame->controllers.presentationEpoch
        &&frame->trackingSequence&&frame->playerSequence&&frame->rigSequence){
@@ -762,12 +765,37 @@ void updatePlayerVisibility(uintptr_t owner,bool firstPerson,bool hideArms,bool 
         &&!frame->controllers.frontEnd&&!frame->controllers.authoredCamera&&!frame->body.mounted;
     const uint32_t equipment=fieldGear?(frame->weaponRig.resourceHandle>>5)&0x7ffu:0;
     const bool drawn=fieldGear&&(frame->controllers.weaponReady||(frame->weaponRig.mode&0x04000000u)!=0);
+    const auto reloadAssembly=nativeCustomWeaponAssembly(equipment);
+    const bool detached=drawn&&reloadAssembly&&frame->controllers.manualReload&&frame->reloadRig
+        &&frame->reloadRig->hideAttached&&(frame->reloadRig->seatedCopy
+            ?(frame->controllers.submittedMagazine&&frame->controllers.submittedMagazine->id==frame->reloadRig->id
+              &&(frame->weaponRig.mode&0x04000000u))
+            :frame->controllers.reload.id==frame->reloadRig->id)
+        &&frame->weaponRig.reloadPart&&frame->reloadRig->id.resource==frame->weaponRig.resourceHandle
+        &&frame->controllers.presentationFocused&&!frame->menuOpen&&!frame->controllers.nativeGamepad;
+    if(frame||!firstPerson||authoredBody||!cameraStatus.active||cameraStatus.suspended)
+        for(auto& b:hidden)if(b.manualAmmo&&(!detached||b.model!=frame->reloadRig->id.ammoModel
+            ||b.resourceCode!=frame->reloadRig->id.ammo||b.assembly!=*reloadAssembly))restore(b);
+    const auto concealBack=[&](uint32_t assembly){
+        // The reproduced stock intrusion occurs in crouched gait. Show the
+        // actual standing loadout only when its receiver is behind the torso
+        // and outside the eye region in this accepted player publication.
+        if(fieldGear&&frame->controllers.fieldGear&&frame->drawReference
+           &&frame->controllers.playerPosture==PlayerPosture::standing
+           &&assembly<frame->mountedReceivers.size()&&frame->mountedReceivers[assembly].model){
+            const auto receiver=frame->mountedReceivers[assembly].world.position;
+            const auto offset=receiver-frame->nativePose.position;
+            const auto inBody=compose(inverse(*frame->drawReference),Pose{{},receiver}).position;
+            if(inBody.z>.12f&&dot(offset,offset)>.32f*.32f)return false;
+        }
+        return concealStowedBackAssembly(assembly,equipment,fieldGear,drawn);
+    };
     // Moving publishes a new native camera before the matching skin solve.
     // That temporarily retires publishedRigFrame; it is not a field exit.
     // Retain owned concealment through that gap. The accepted skin below
     // updates draw/stow policy; explicit presentation/owner exits still restore.
     if(frame||!firstPerson||authoredBody)
-        for(auto& b:hidden)if(b.backWeapon&&!concealStowedBackAssembly(b.assembly,equipment,fieldGear,drawn))restore(b);
+        for(auto& b:hidden)if(b.backWeapon&&!concealBack(b.assembly))restore(b);
     if(!firstPerson||!fullBodyRequested.load())fullBodyReady={};
     // The camera callback runs before the matching skin publication. A
     // retired preceding frame must not toggle a still-owned full body into
@@ -778,12 +806,12 @@ void updatePlayerVisibility(uintptr_t owner,bool firstPerson,bool hideArms,bool 
         &&fullBodyRequested.load()&&fullBodyReady.owner==owner
         &&cameraStatus.active&&!cameraStatus.suspended
         &&cameraStatus.activation==fullBodyReady.activation
-        &&view&&view->playerOwner==owner&&view->controllers.fullBody
+        &&view&&view->playerOwner==owner&&view->controllers.drawsFullBody()
         &&view->controllers.referenceEpoch==fullBodyReady.referenceEpoch
         &&view->controllers.presentationEpoch==fullBodyReady.presentationEpoch
         &&view->menuGeneration==fullBodyReady.menuGeneration
         &&now>=fullBodyReady.time&&now-fullBodyReady.time<=150;
-    const bool ready=retainedBody||(frame&&frame->applied&&frame->body.valid&&frame->controllers.fullBody
+    const bool ready=retainedBody||(frame&&frame->applied&&frame->body.valid&&frame->controllers.drawsFullBody()
         &&fullBodyRequested.load()&&fullBodyReady.owner==owner&&frame->playerOwner==owner
         &&now>=fullBodyReady.time&&now-fullBodyReady.time<=250
         &&frame->activation==fullBodyReady.activation
@@ -824,9 +852,21 @@ void updatePlayerVisibility(uintptr_t owner,bool firstPerson,bool hideArms,bool 
         const auto service=get<uintptr_t>(weapon+0x60);
         if(get<uintptr_t>(service)==base+0x234b840){
             const auto custom=get<uintptr_t>(service+0xf0);
+            if(detached&&resolveWeaponPart&&get<uintptr_t>(custom)==base+0x233ad90
+                &&get<uint32_t>(frame->weaponRig.state+0x240)==frame->reloadRig->id.resource){
+                // Hide only the verified part while the copy is in the hand
+                // or dock, or seated during the native follow-through.
+                // Native ammunition, inventory and shadows stay live.
+                Binding magazine{owner,character,0,0,0,frame->reloadRig->id.ammoModel};
+                magazine.manualAmmo=true;magazine.service=service;magazine.custom=custom;
+                magazine.assembly=*reloadAssembly;magazine.part=frame->weaponRig.reloadPart;
+                magazine.itemInterface=frame->weaponRig.reloadAmmoList;magazine.itemIndex=*reloadAssembly*3;
+                magazine.resourceCode=frame->reloadRig->id.ammo;
+                conceal(magazine);
+            }
             if(fieldGear&&resolveWeaponPart&&get<uintptr_t>(custom)==base+0x233ad90){
                 for(const uint32_t assembly:{1u,4u}){
-                    if(!concealStowedBackAssembly(assembly,equipment,true,drawn))continue;
+                    if(!concealBack(assembly))continue;
                     for(uint32_t part=0;part<12;++part){
                         uint32_t index{};
                         const auto partInterface=resolveWeaponPart(reinterpret_cast<void*>(custom),assembly,part,&index);

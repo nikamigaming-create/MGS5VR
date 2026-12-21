@@ -94,19 +94,16 @@ uint32_t observeNativeRay(void* query,uint32_t flags,const Vector* from,const Ve
     return result;
 }
 
-std::optional<Vector> surface(const HeadCameraSample& frame,bool* queryValid=nullptr){
+std::optional<Vector> opticWorldHit(Vec3 origin,Vec3 endpoint,bool* queryValid){
     if(queryValid)*queryValid=false;
-    const auto& optic=frame.controllers.optic;
-    if(!optic.held||!optic.pose.tracked||!optic.pose.ray.tracked
-       ||optic.pose.kind!=OpticKind::binocular||!read<uintptr_t>(base+0x2c79710))return {};
-    const auto camera=nativeTrackedPose(frame.nativePose,frame.headPose,optic.pose.rightEyepiece);
-    const auto direction=rotate(camera.orientation,{0,0,-1});
-    if(!valid(camera)||!valid(Pose{{},direction}))return {};
+    const auto delta=endpoint-origin;
+    const float length=std::sqrt(dot(delta,delta));
+    if(!read<uintptr_t>(base+0x2c79710)||!valid(Pose{{},origin})||!valid(Pose{{},endpoint})
+       ||!std::isfinite(length)||length<.05f||length>1500.2f)return {};
+    const auto direction=delta*(1.f/length);
     // Same synchronous collision-query ABI used by native ground IK, with
     // UiUpdateMarker's all-layer visibility filter. Cast from the objective
     // side of the housing; a sky miss never creates a floating waypoint.
-    const auto origin=camera.position+direction*.15f;
-    const auto endpoint=origin+direction*1500.f;
     alignas(16) std::array<std::byte,0x250> query{};
     using Init=void*(*)(void*,uint32_t);
     using Ray=uint32_t(*)(void*,uint32_t,const Vector*,const Vector*,float);
@@ -128,9 +125,20 @@ std::optional<Vector> surface(const HeadCameraSample& frame,bool* queryValid=nul
     const Vec3 offset=Vec3{hit.x,hit.y,hit.z}-origin;
     const float along=dot(offset,direction);
     const auto residual=offset-direction*along;
-    if(!valid(Pose{{},{hit.x,hit.y,hit.z}})||along<.05f||along>1500.1f||dot(residual,residual)>.04f)return {};
+    if(!valid(Pose{{},{hit.x,hit.y,hit.z}})||along<0.f||along>length+.1f||dot(residual,residual)>.04f)return {};
     if(queryValid)*queryValid=true;
     return hit;
+}
+
+std::optional<Vector> surface(const HeadCameraSample& frame,bool* queryValid=nullptr){
+    if(queryValid)*queryValid=false;
+    const auto& optic=frame.controllers.optic;
+    if(!optic.held||!optic.pose.tracked||!optic.pose.ray.tracked||optic.pose.kind!=OpticKind::binocular)return {};
+    const auto camera=nativeTrackedPose(frame.nativePose,frame.headPose,optic.pose.rightEyepiece);
+    const auto direction=rotate(camera.orientation,{0,0,-1});
+    if(!valid(camera)||!valid(Pose{{},direction}))return {};
+    const auto origin=camera.position+direction*.15f;
+    return opticWorldHit(origin,origin+direction*1500.f,queryValid);
 }
 
 // Reuse the signature-verified native world query and its visibility filter.
@@ -435,15 +443,21 @@ std::optional<PersonTarget> personTarget(uintptr_t markers,const HeadCameraSampl
         if(!acquire&&!(flags&2))continue;
         Vec3 position{};std::memcpy(&position,record+0x10,sizeof(position));
         if(!valid(Pose{{},position})||dot(position,position)<1)continue;
-        // This native visibility query hits world geometry, but can pass
-        // through a character. Intersect the person's marker capsule with
-        // the aim ray, and use the world hit only as the occlusion limit.
+        // First find the capsule intersecting the aim ray. A clear centre ray
+        // alone cannot see the actor when the capsule overlaps a wall edge.
         const auto offset=position-camera.position;const float along=dot(offset,forward);
         if(along<1||along>1000||(acquire&&along>surfaceDistance+.35f))continue;
         const auto relative=camera.position+forward*along-position;
         if(relative.x*relative.x+relative.z*relative.z>.65f*.65f||relative.y< -1.8f||relative.y>.5f)continue;
         const float score=along;
         if(score>=best)continue;
+        if(acquire){
+            const auto origin=camera.position+forward*.15f;
+            const auto point=position+Vec3{0,std::clamp(relative.y,-1.35f,-.15f),0};
+            bool visible{};
+            const auto obstacle=opticWorldHit(origin,point,&visible);
+            if(!visible||obstacle)continue;
+        }
         best=score;selected=records+i*0x30;std::memcpy(&id,record+0x1c,sizeof(id));
     }
     if(!selected)return {};
@@ -678,6 +692,14 @@ void update(void* job,void* input,const void* output){
 }
 
 namespace mgs5vr {
+bool fieldSurface(Vec3 origin,Vec3 end,std::optional<Vec3>& hit){
+    hit.reset();
+    if(!enabled.load())return false;
+    bool valid{};
+    const auto contact=opticWorldHit(origin,end,&valid);
+    if(contact)hit=Vec3{contact->x,contact->y,contact->z};
+    return valid;
+}
 bool leaseCombatSight(uint64_t now,uint64_t milliseconds,uint16_t marker) noexcept {
     if(!milliseconds){combatSightExpiry.store(0);combatMarker.store(0xffff);std::lock_guard lock(mutex);combatSight={};return true;}
     if(!enabled.load()||milliseconds<100||milliseconds>5000)return false;

@@ -188,6 +188,11 @@ if helicopterSpace then
             or sequenceName == 'Seq_Game_WeaponCustomize' then
         return presentation('cabin-menu')
     end
+    -- The sortie UI has released the ACC, but FOX fades its scene before
+    -- the loading screen takes over. Late workbench draws bypass that fade.
+    if sequenceName == 'Seq_Game_MissionPreparationEnd' then
+        return presentation('cabin-departing')
+    end
     return presentation('cabin')
 end
 -- The mission keeps Seq_Game_MainGame on its failure screen. Check the

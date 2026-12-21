@@ -238,7 +238,7 @@ def require_release_ready(root=ROOT, catalog=None, *, allow_known_issues=False):
     blocked_records = [f for f in catalog["features"] if f["release_gate"]["status"] == "blocked"]
     blocked = [f["id"] for f in blocked_records]
     require(not blocked or allow_known_issues,
-            "Release blocked by current native regressions: " + ", ".join(blocked))
+            "Release blocked by unresolved feature gates: " + ", ".join(blocked))
     return {"catalog": CATALOG, "summary": catalog["summary"],
             "known_issues_override": {"requested": allow_known_issues,
                 "applied": allow_known_issues and bool(blocked),

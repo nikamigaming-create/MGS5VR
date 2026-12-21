@@ -1,7 +1,9 @@
 # Regression coverage and release gates — 24 October 2026
 
-The [catalog](../tests/vr_regression_catalog.json) inventories 48 families:
-37 gameplay, six runtime and five tooling, mapped to 58 CTest groups.
+As of 21 November, the [catalog](../tests/vr_regression_catalog.json) covers
+37 gameplay families, six runtime families and five tooling families. The current
+automated inventory lists 63 CTest groups. The [mission ledger](MISSION_ACCEPTANCE.json)
+tracks 51 story missions and variants, with zero complete end-to-end passes.
 Inventory is not gameplay completion. [FIELD_FIXES.md](FIELD_FIXES.md) records
 the code audit; [RELEASE_PLAN.md](RELEASE_PLAN.md) owns execution.
 

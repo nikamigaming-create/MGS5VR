@@ -23,6 +23,7 @@ struct NativeRatSelection {uint16_t* entries{};uint32_t count{};};
 using SelectRats=void(*)(void*,NativeRatSelection*,const NativeRatSelection*);
 SelectRats originalSelectRats{};
 std::atomic_uint64_t cabinSelections{};
+std::atomic_uint64_t cabinContact{};
 struct Hands {HeadCameraSample frame;std::array<Pose,2> palms;HandContacts contacts;};
 std::mutex handsMutex,animalsMutex;
 Hands hands;
@@ -41,7 +42,7 @@ struct Carry {
     unsigned hand{};
     Pose ground{},pose{};
     uint64_t began{},contact{},lowered{},activation{},cooldown{},lastUsable{};
-    bool held{},lifted{};
+    bool held{},lifted{},cabin{},gripArmed{};
 } carry;
 struct ReleasedContact {
     uintptr_t module{},model{};
@@ -68,7 +69,7 @@ bool contextAllowed(const Hands& sample){
     const auto& f=sample.frame;const auto s=headCamera().status();
     return enabled.load()&&f.controllers.allowAnimalTouch&&!s.nativeMenuOpen&&!f.menuOpen&&!f.controllers.weaponReady
         &&!f.controllers.vehicleControls&&!f.controllers.optic.held&&!f.controllers.commandControls
-        &&!f.controllers.equipmentOpen&&!f.controllers.avatarEditor
+        &&!f.controllers.equipmentOpen&&!f.controllers.avatarEditor&&!f.controllers.openingNativeMenu
         &&(!f.controllers.frontEnd||f.controllers.cabinPlay||f.controllers.openingSelector);
 }
 bool eligible(const Hands& sample,uint64_t now){
@@ -80,6 +81,12 @@ bool cabinContains(const HeadCameraSample& frame,Vec3 world){
     const auto& bounds=frame.controllers.cabinBounds;
     const auto distance=world-frame.nativePose.position;
     return cabinRatContactContains(bounds,world)&&dot(distance,distance)<=36.f;
+}
+bool propOwnsHand(const ControllerFrame& controls,unsigned side){
+    const auto bit=1u<<side;
+    return (controls.studio&&(controls.studio->inputMask&bit))
+        ||(controls.openingPropsActive&&std::any_of(controls.openingBench.tapes.begin(),
+            controls.openingBench.tapes.end(),[side](const auto& tape){return tape.hand==static_cast<int>(side);}));
 }
 void selectRats(void* nativeSelector,NativeRatSelection* output,const NativeRatSelection* previous){
     originalSelectRats(nativeSelector,output,previous);
@@ -225,7 +232,7 @@ void release(const Animal& a,const char* reason,uint64_t now){
     place(a,carry.ground);
     releasedContact={a.module,a.model,a.logical,carry.ground.position};
     log("Small animal released id="+std::to_string(a.logical)+" reason="+reason);
-    carry={};carry.cooldown=now+1800;
+    carry={};carry.cooldown=now+1800;cabinContact.store(0);
 }
 void observe(const Animal& a,const Hands& h){
     std::lock_guard lock(animalsMutex);
@@ -236,16 +243,18 @@ void observe(const Animal& a,const Hands& h){
     if(carry.model&&now>carry.began+30000&&!carry.held)carry={};
     if(owns(a)){
         if(!contextAllowed(h)||carry.activation!=h.frame.activation){release(a,"interaction ended",now);return;}
+        if(propOwnsHand(h.frame.controllers,carry.hand)){release(a,"hand occupied",now);return;}
         if(!usable||!h.frame.controllers.hands[carry.hand].gripTracked
             ||!h.frame.controllers.hands[carry.hand].aimTracked){
             // A missed publication is not a deliberate release. Preserve the
             // last complete hand/animal pose briefly, then return the animal
             // to its last safe floor if tracking does not recover.
-            carry.contact=carry.lowered=0;
+            carry.contact=carry.lowered=0;carry.gripArmed=false;
             if(now-carry.lastUsable>350){release(a,"hand unavailable",now);return;}
             place(a,carry.pose);return;
         }
         carry.lastUsable=now;
+        if(carry.cabin)cabinContact.store((now<<2)|(uint64_t{1}<<carry.hand));
         const auto& input=h.frame.controllers.hands[carry.hand];
         const auto target=perch(h,carry.hand);
         if(h.frame.controllers.cabinPlay&&!cabinContains(h.frame,target.position)){
@@ -253,14 +262,18 @@ void observe(const Animal& a,const Hands& h){
         }
         const auto separation=length(target.position-carry.ground.position);
         if(!carry.held){
-            if(separation>.45f||input.trigger>.2f||input.squeeze>.7f){release(a,"hand withdrew",now);return;}
+            const bool deliberateGrip=carry.cabin&&carry.gripArmed&&input.squeeze>.55f
+                &&separation<.13f&&palmNormal(h,carry.hand).y>.5f;
+            carry.gripArmed=input.squeeze<=.25f;
+            if(separation>.45f||input.trigger>.2f||(input.squeeze>.7f&&!deliberateGrip)){
+                release(a,"hand withdrew",now);return;
+            }
             const bool close=separation<.19f&&palmNormal(h,carry.hand).y>.5f;
             if(!close)carry.contact=0;
-            else if(!carry.contact)carry.contact=now;
-            else if(now-carry.contact>=350){
+            else if(deliberateGrip||(carry.contact&&now-carry.contact>=350)){
                 carry.held=true;carry.pose=target;carry.began=now;
                 log("Small animal scooped id="+std::to_string(a.logical)+" hand="+std::to_string(carry.hand));
-            }
+            }else if(!carry.contact)carry.contact=now;
             place(a,carry.held?target:carry.ground);return;
         }
         if(target.position.y-carry.ground.position.y>.22f)carry.lifted=true;
@@ -293,7 +306,8 @@ void observe(const Animal& a,const Hands& h){
     for(unsigned side=0;side<2;++side){
         const auto& input=h.frame.controllers.hands[side];
         // The rendered palm may be retained during partial tracking loss.
-        if(!input.gripTracked||!input.aimTracked||input.trigger>.2f||input.squeeze>.7f||palmNormal(h,side).y<.5f)continue;
+        if(!input.gripTracked||!input.aimTracked||input.trigger>.2f||input.squeeze>.7f||palmNormal(h,side).y<.5f
+            ||propOwnsHand(h.frame.controllers,side))continue;
         const auto target=perch(h,side);
         if(length(target.position-a.pose.position)>.35f)continue;
         if(h.frame.nativePose.position.y-target.position.y<.35f)continue;
@@ -302,6 +316,9 @@ void observe(const Animal& a,const Hands& h){
         carry={};carry.module=a.module;carry.model=a.model;carry.logical=a.logical;carry.hand=side;
         carry.ground=a.pose;carry.ground.position=*floor;carry.pose=carry.ground;
         carry.began=carry.lastUsable=now;carry.activation=h.frame.activation;
+        carry.cabin=h.frame.controllers.cabinPlay||h.frame.controllers.openingSelector;
+        carry.gripArmed=input.squeeze<=.25f;
+        if(carry.cabin)cabinContact.store((now<<2)|(uint64_t{1}<<side));
         log("Small animal accepts open palm id="+std::to_string(a.logical));
         place(a,carry.ground);break;
     }
@@ -321,7 +338,9 @@ void refreshAnimals(){
         if(auto a=identify(read<uintptr_t>(characters+(slot/batch)*8),slot))current[n++]=*a;
     {std::lock_guard lock(animalsMutex);
         animals=current;
-        if(carry.model&&std::none_of(current.begin(),current.begin()+n,[](const auto& a){return owns(a);})){carry={};carry.cooldown=steadyMilliseconds()+1800;}
+        if(carry.model&&std::none_of(current.begin(),current.begin()+n,[](const auto& a){return owns(a);})){
+            carry={};carry.cooldown=steadyMilliseconds()+1800;cabinContact.store(0);
+        }
         if(releasedContact.model&&std::none_of(current.begin(),current.begin()+n,[](const auto& a){
             return a.model==releasedContact.model&&a.module==releasedContact.module&&a.logical==releasedContact.logical;
         }))releasedContact={};
@@ -341,7 +360,7 @@ void installSmallAnimalInteraction(uintptr_t imageBase){
         ||MH_EnableHook(selector)!=MH_OK)throw std::runtime_error("Cabin rat selector ABI/hook differs");
     enabled.store(true);log("Small animal palm interaction installed for every active native rat instance");
 }
-void stopSmallAnimalInteraction() noexcept{enabled.store(false);}
+void stopSmallAnimalInteraction() noexcept{enabled.store(false);cabinContact.store(0);}
 void publishSmallAnimalHands(const HeadCameraSample& f,const std::array<Pose,2>& p,const HandContacts& c){
     Hands sample;
     {std::lock_guard lock(handsMutex);hands={f,p,c};sample=hands;}
@@ -369,6 +388,10 @@ std::array<Pose,2> cabinAnimalPoses(const HeadCameraSample& frame){
         result[output++]=animal.pose;
     }
     return result;
+}
+uint8_t cabinAnimalContactHands(uint64_t now){
+    const auto sample=cabinContact.load(),at=sample>>2;
+    return at&&now>=at&&now-at<=350?static_cast<uint8_t>(sample&3u):0;
 }
 void applySmallAnimalSkin(uintptr_t binding){
     if(!enabled.load())return;

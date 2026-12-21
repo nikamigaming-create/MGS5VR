@@ -109,7 +109,7 @@ std::atomic_bool titleMode{};
 std::atomic_bool titleCabinMode{};
 std::atomic_bool openingCinematic{};
 std::atomic_uint64_t hospitalTitleMenuTime{};
-std::atomic_bool cabinPlayMode{};
+std::atomic<NativeCabin> cabinPlayMode{};
 std::atomic_bool cabinTransitMode{};
 std::atomic_bool sceneMenuMode{};
 std::atomic_bool nativeSceneCanvasMode{};
@@ -1077,6 +1077,12 @@ uintptr_t gzNode(void* state,void* item){
     const auto result=originalNode(state,item);
     std::memcpy(output,saved.data(),sizeof(saved));++spatialDraws;
     if(executing.eye.eye<2)++spatialByEye[executing.eye.eye];
+    if(!statusLayer&&executing.eye.sampleTime){
+        auto previous=pickerDrawTime.load();
+        while(previous<executing.eye.sampleTime&&!pickerDrawTime.compare_exchange_weak(previous,executing.eye.sampleTime)){}
+        previous=commandsDrawTime.load();
+        while(previous<executing.eye.sampleTime&&!commandsDrawTime.compare_exchange_weak(previous,executing.eye.sampleTime)){}
+    }
     return result;
 }
 __declspec(noinline) uintptr_t node(void* state,void* item){
@@ -1664,11 +1670,13 @@ void publishNativeOpeningCinematic(bool active) noexcept {openingCinematic.store
 bool nativeOpeningCinematic() noexcept {return openingCinematic.load();}
 void publishNativeTitleCabinMode(bool active) noexcept {titleCabinMode.store(active);}
 bool nativeTitleCabinMode() noexcept {return titleCabinMode.load();}
-void publishNativeCabinPlay(bool active) noexcept {cabinPlayMode.store(active);}
-bool nativeCabinPlay() noexcept {return cabinPlayMode.load();}
+void publishNativeCabinPlay(NativeCabin state) noexcept {cabinPlayMode.store(state);}
+NativeCabin nativeCabinState() noexcept {return cabinPlayMode.load();}
+bool nativeCabinPlay() noexcept {return nativeCabinState()!=NativeCabin::inactive;}
 void publishNativeCabinTransit(bool active) noexcept {cabinTransitMode.store(active);}
 bool nativeCabinTransit() noexcept {return cabinTransitMode.load();}
 void publishNativeSceneMenu(bool active) noexcept {sceneMenuMode.store(active);}
+bool nativeSceneMenuActive() noexcept {return sceneMenuMode.load();}
 void publishNativeSceneCanvas(bool active) noexcept {nativeSceneCanvasMode.store(active);}
 bool nativeSceneCanvasActive() noexcept {return nativeSceneCanvasMode.load();}
 void publishNativeSortiePreview(bool active) noexcept {nativeSortiePreviewMode.store(active);}
@@ -1726,15 +1734,18 @@ bool nativePauseMenuOpen() noexcept {
     const auto state=menuState.load();
     return state>=0&&(state&2)!=0;
 }
-bool nativeIdroidClosing() noexcept {
-    if(!enabled.load()||!idroidCloseReaderVerified)return true;
+std::optional<bool> nativeIdroidClosingState() noexcept {
+    if(!enabled.load()||!idroidCloseReaderVerified)return {};
     uintptr_t system{},terminal{},type{};uint8_t closing{};
     if(!read(base+0x2bf1518,&system,sizeof(system))||!system
        ||!read(system,&type,sizeof(type))||type!=base+0x2242d78
        ||!read(system+0x7c0,&terminal,sizeof(terminal))||!terminal
        ||!read(terminal,&type,sizeof(type))||type!=base+0x22705a8
-       ||!read(terminal+0x25,&closing,sizeof(closing)))return true;
+       ||!read(terminal+0x25,&closing,sizeof(closing))||closing>1)return {};
     return closing!=0;
+}
+bool nativeIdroidClosing() noexcept {
+    return nativeIdroidClosingState().value_or(true);
 }
 std::optional<unsigned> nativeIdroidTutorialMode() noexcept {
     if(!enabled.load()||!menuReaderVerified)return {};
@@ -1769,7 +1780,7 @@ NativePopupSnapshot nativePopupSnapshot() noexcept {
 bool releaseNativeIdroidTutorialPause(bool requestedStow) noexcept {
     const auto mode=nativeIdroidTutorialMode();
     if(!nativeIdroidTutorialPauseReleaseAllowed(mode,nativePauseMenuOpen(),
-        nativeIdroidClosing(),requestedStow))return false;
+        nativeIdroidClosingState(),requestedStow))return false;
     uintptr_t system{},tutorial{},handle{},type{};uint32_t level{};
     if(!read(base+0x2bf1518,&system,sizeof(system))||!system
        ||!read(system+0x90,&tutorial,sizeof(tutorial))||!tutorial
@@ -1805,7 +1816,7 @@ uintptr_t captureNativeIdroidStowHelpOwner() noexcept {
 uintptr_t nativeIdroidInformationalHelpOwner() noexcept {
     const auto mode=nativeIdroidTutorialMode();
     const auto popup=nativePopupSnapshot();
-    if(!enabled.load()||!pauseReaderVerified||!nativeIdroidHasPostStowHelp(mode)
+    if(!enabled.load()||!pauseReaderVerified||nativeSceneMenuActive()||!nativeIdroidHasPostStowHelp(mode)
        ||!nativeIdroidOpen()||!nativePauseMenuOpen()||!popup.active||*popup.active)return 0;
     uintptr_t manager{},pause{},type{},handle{};uint32_t kind{},level{};
     if(!read(base+0x2bd3b80,&manager,sizeof(manager))||!manager
@@ -1821,7 +1832,7 @@ uintptr_t nativeIdroidInformationalHelpOwner() noexcept {
 }
 NativeIdroidStowHelpState nativeIdroidStowHelpState(uintptr_t owner) noexcept {
     constexpr auto unavailable=NativeIdroidStowHelpState::unavailable;
-    if(!enabled.load()||!pauseReaderVerified||!owner)return unavailable;
+    if(!enabled.load()||!pauseReaderVerified||!owner||nativeSceneMenuActive())return unavailable;
     const auto popup=nativePopupSnapshot();
     if(!popup.active||*popup.active)return unavailable;
     uintptr_t manager{},pause{},type{},handle{};uint32_t kind{},level{};
@@ -1839,9 +1850,9 @@ NativeIdroidStowHelpState nativeIdroidStowHelpState(uintptr_t owner) noexcept {
         return NativeIdroidStowHelpState::ready;
     return kind==0&&!(level&0x80000000)?NativeIdroidStowHelpState::closed:unavailable;
 }
-uint64_t nativeEquipmentPickerDrawTime() noexcept {return enabled.load()?pickerDrawTime.load():0;}
+uint64_t nativeEquipmentPickerDrawTime() noexcept {return (enabled.load()||gzUiEnabled.load())?pickerDrawTime.load():0;}
 void requestNativeEquipmentPreview(bool visible) noexcept {equipmentPreviewRequestedAt.store(visible?steadyMilliseconds():0);}
-uint64_t nativeCommandsDrawTime() noexcept {return enabled.load()?commandsDrawTime.load():0;}
+uint64_t nativeCommandsDrawTime() noexcept {return (enabled.load()||gzUiEnabled.load())?commandsDrawTime.load():0;}
 std::optional<Pose> wristPickerPose(const HeadCameraSample& rig) noexcept{
     if(!rig.wristPanelTracked)return {};
     const auto head=nativeTrackedPose(rig.nativePose,rig.headPose,rig.headPose);

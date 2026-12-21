@@ -356,6 +356,32 @@ function Get-MgsBytesHash([byte[]]$Bytes) {
     finally { $hash.Dispose() }
 }
 
+# The caller has checked the game hash, existing Steam instance and absence
+# of a running game. Only the stale GZ launcher flag needs a direct child.
+function Start-MgsSimulatorGame {
+    param([Parameter(Mandatory=$true)][string]$SteamExe,
+          [Parameter(Mandatory=$true)][string]$GameExe,
+          [Parameter(Mandatory=$true)][ValidateSet('287700','311340')][string]$AppId)
+    $expected=if($AppId -eq '311340'){'MgsGroundZeroes.exe'}else{'mgsvtpp.exe'}
+    if([IO.Path]::GetFileName($GameExe) -ne $expected){throw 'Game executable does not match the Steam app.'}
+    if($AppId -ne '311340' -or
+       (Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\Valve\Steam\Apps\311340' -Name Running -ErrorAction SilentlyContinue) -ne 1){
+        Start-Process -FilePath $SteamExe -ArgumentList '-applaunch',$AppId -WindowStyle Hidden -ErrorAction Stop
+        return
+    }
+    $priorApp=$env:SteamAppId
+    $priorGame=$env:SteamGameId
+    try {
+        $env:SteamAppId=$AppId
+        $env:SteamGameId=$AppId
+        # GZ needs its normal interactive preview to produce the first frame.
+        Start-Process -FilePath $GameExe -WorkingDirectory ([IO.Path]::GetDirectoryName($GameExe)) -PassThru -ErrorAction Stop
+    } finally {
+        $env:SteamAppId=$priorApp
+        $env:SteamGameId=$priorGame
+    }
+}
+
 function New-MgsRuntimeConfigLease {
     param([Parameter(Mandatory=$true)][string]$GameExe,
           [Parameter(Mandatory=$true)][string]$RuntimeManifest,
@@ -415,4 +441,4 @@ function Restore-MgsRuntimeConfigLease {
     if($present){[IO.File]::WriteAllBytes($path,$before)}else{Remove-Item -LiteralPath $path}
 }
 
-Export-ModuleMember -Function ConvertTo-MgsUtcStartTime,ConvertTo-MgsProcessIdentity,Test-MgsExactProcessIdentity,Test-MgsPathUnderRoot,Get-MgsOwnedRuntimeProcesses,Expand-MgsLiveRuntimeRecord,Get-MgsOpaqueVrEnvironmentPlan,Stop-MgsOpaqueVrEnvironment,Start-MgsOpaqueVrEnvironmentRelease,Assert-MgsSimulatorTcpIsolation,Get-MgsOrphanCleanupPlan,New-MgsRuntimeConfigLease,Restore-MgsRuntimeConfigLease
+Export-ModuleMember -Function ConvertTo-MgsUtcStartTime,ConvertTo-MgsProcessIdentity,Test-MgsExactProcessIdentity,Test-MgsPathUnderRoot,Get-MgsOwnedRuntimeProcesses,Expand-MgsLiveRuntimeRecord,Get-MgsOpaqueVrEnvironmentPlan,Stop-MgsOpaqueVrEnvironment,Start-MgsOpaqueVrEnvironmentRelease,Assert-MgsSimulatorTcpIsolation,Get-MgsOrphanCleanupPlan,New-MgsRuntimeConfigLease,Restore-MgsRuntimeConfigLease,Start-MgsSimulatorGame

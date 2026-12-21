@@ -65,6 +65,8 @@ p {font-size:13px; line-height:1.6}
 .archive-index b {font:35px Impact,'Arial Narrow',sans-serif}
 .archive-index small {display:block; font:9px Consolas,monospace; margin-top:4px; color:var(--muted)}
 .cassette-stage {height:269px; margin:0; flex:1; min-height:245px}
+.cassette-stage:has(.guide-art)::before {display:none}
+.guide-art {position:absolute; inset:0; width:100%; height:100%; object-fit:contain}
 .cassette-stage::before {content:''; position:absolute; pointer-events:none; bottom:31px; left:18%; width:66%; height:16px; border-radius:50%; background:#4d443326; filter:blur(13px)}
 .canvas-caption {bottom:0; padding-top:10px; font:9px Consolas,monospace; letter-spacing:0; border-color:#a5a195}
 .archive-copy {display:flex; align-items:center; justify-content:space-between; gap:20px; padding-top:16px; margin-top:12px}

@@ -11,6 +11,21 @@
 namespace mgs5vr {
 struct ForearmIndexRange {size_t first,end;};
 struct ForearmCuffShading {std::vector<Vec3> normals;size_t recessedLoops{};};
+enum class CuffLining { standard, sna3 };
+
+// Only the two verified sleeve partitions of sna3_main1_def use this
+// projection. The split at the bionic arm has its own cross-section.
+inline constexpr Vec3 sna3CuffCenter(bool right){return {0,.395f,right?-.030f:-.049f};}
+inline std::array<float,2> sna3CuffUV(Vec3 p,Vec3 normal,bool right){
+    // Continuous UVs over the cap, independent of the original sleeve seams.
+    // Both patches lie on the same native 1024 px body material. The darker
+    // lining has less specular response than the rolled edge.
+    const auto d=p-sna3CuffCenter(right);
+    const bool edge=normal.y!=0||normal.z!=0;
+    const float u=std::clamp(76.f*d.y,-6.f,6.f);
+    const float v=std::clamp((right?76.f:-76.f)*d.z,-6.f,6.f);
+    return {((edge?612.f:584.f)+u)/1024.f,((edge?788.f:760.f)+v)/1024.f};
+}
 
 // Close only boundaries introduced by the crop. Optional fitted positions and
 // copy pairs reuse dead vertex slots for a flat rim and independently shaded cap.
@@ -20,7 +35,8 @@ inline size_t closeForearmCuffs(std::span<const Vec3> positions,
     std::span<const uint16_t> original,std::span<uint16_t> cropped,
     std::span<const ForearmIndexRange> lods,bool right,float cut=.452f,
     std::vector<Vec3>* fitted=nullptr,std::vector<std::array<uint16_t,2>>* copies=nullptr,float elbow=.472f,
-    ForearmCuffShading* shading=nullptr,std::span<const Vec3> nativePositions={}){
+    ForearmCuffShading* shading=nullptr,std::span<const Vec3> nativePositions={},
+    CuffLining lining=CuffLining::standard){
     if(original.size()!=cropped.size()||positions.size()>65536)return 0;
     if(!std::isfinite(cut)||!std::isfinite(elbow)||cut<=0||elbow<cut||elbow>1.f)return 0;
     if((fitted==nullptr)!=(copies==nullptr))return 0;
@@ -162,8 +178,7 @@ inline size_t closeForearmCuffs(std::span<const Vec3> positions,
             for(const auto& cap:caps)for(auto vertex:cap)duplicates.emplace(vertex,uint16_t{});
             if(duplicates.size()>spare.size())continue;
             // Keep the exact outer rim. Only new, independently shaded cap
-            // vertices form the inset lining: 12 mm toward the wrist, with a
-            // smaller inner ring. A non-star-shaped/ambiguous cuff retains its
+            // vertices form the inset lining. A non-star-shaped/ambiguous cuff retains its
             // existing flat closure; never bridge an unrelated opening.
             bool recess=shading!=nullptr;
             size_t corners{};
@@ -227,10 +242,16 @@ inline size_t closeForearmCuffs(std::span<const Vec3> positions,
             };
             std::map<uint16_t,Vec3> inset;
             if(recess){
+                // The near leather cuffs are asymmetric. The generic 88%
+                // ring left the native sleeve at the folds. Fit the smaller
+                // measured section and still check it against this LOD below.
+                const bool leather=lining==CuffLining::sna3&&lod==0&&rims.size()==1&&corners==14;
+                const float radius=leather?(right?.72f:.80f):.88f;
+                const float depth=leather?.012f:.006f;
                 for(size_t loop=0;loop<rims.size();++loop)for(auto vertex:rims[loop]){
-                    const auto p=native[vertex],center=centers[loop];
-                    const Vec3 inner{right?-elbow-.012f:elbow+.012f,
-                        center.y+(p.y-center.y)*.7f,center.z+(p.z-center.z)*.7f};
+                    const auto p=native[vertex],center=leather?sna3CuffCenter(right):centers[loop];
+                    const Vec3 inner{right?-elbow-depth:elbow+depth,
+                        center.y+(p.y-center.y)*radius,center.z+(p.z-center.z)*radius};
                     inset.emplace(vertex,inner);
                     if(!insideNativeSlice(inner))recess=false;
                 }

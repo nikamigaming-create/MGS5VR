@@ -1,4 +1,2266 @@
 {
+  "field_kit_and_throw_2026_12_21": {
+    "runtime": "TPP in Meta XR Simulator, scripted gestures and sequential final-eye checks. No physical headset, real IOBT, haptics, GZ gameplay or full-roster acceptance.",
+    "physical_headset_checked": false,
+    "storage": "Run IDs are historical references. Temporary captures and test outputs expire after review. Board and settings restored after the run.",
+    "previous_candidate": {
+      "runs": [
+        "20261221T191330368029Z",
+        "20261221T191737984212Z",
+        "20261221T191943728640Z",
+        "20261221T191845025146Z",
+        "20261221T192146676980Z"
+      ],
+      "observed": [
+        "Always mode cycled AR01, SR00 and HG10. Button mode accepted the standard reload chord.",
+        "Slow pocket selection and the selected right-hip throw worked. A fast release of pocket 1 item 349 failed during a rig mismatch."
+      ]
+    },
+    "field_build": {
+      "dll_sha256": "3d0615cd0ae98bd4dc750427788d48e5309a23d31c4712c0eb1e56234b1878fa",
+      "mission": 30010,
+      "sequence": "Seq_Game_FreePlay",
+      "outfit": "leather jacket",
+      "cabin": {
+        "runs": [
+          "20261221T193538648254Z",
+          "20261221T193743686148Z",
+          "20261221T193812389391Z",
+          "20261221T193856554387Z"
+        ],
+        "observed": "Cassette insertion and ejection, camera previews and shutter in both hands, a pinned print, writing and Continue. A blank left frame at MissionPreparationEnd failed the sortie case. Both views returned in the helicopter and disembark passed. Three old wall prints lacked their photo files."
+      },
+      "throw": {
+        "run": "20261221T194052129239Z",
+        "selection": [
+          349,
+          374
+        ],
+        "observed": "A captured empty-magazine swing survived a pose mismatch and produced exactly one native grip_release for item 349. The prior Support slot was reselected."
+      },
+      "switches": {
+        "runs": [
+          "20261221T194136553125Z",
+          "20261221T194205399154Z",
+          "20261221T194240135781Z",
+          "20261221T194319985732Z",
+          "20261221T194348786043Z",
+          "20261221T194459613087Z",
+          "20261221T194809901543Z"
+        ],
+        "observed": "Both eyes showed the tab and settings. Holsters, manual reload and throwing switched independently. The old equipment and Commands contexts opened with both reload and holsters off. Some otherwise valid tap approaches missed during a skin gap."
+      },
+      "ammo": {
+        "runs": [
+          "20261221T194531812240Z",
+          "20261221T194631755147Z",
+          "20261221T194728716983Z",
+          "20261221T194837398923Z",
+          "20261221T195046180975Z",
+          "20261221T194948608677Z"
+        ],
+        "wrist_runs": [
+          "20261221T194711764978Z",
+          "20261221T194918570456Z",
+          "20261221T195029376490Z"
+        ],
+        "observed": "With manual enabled, three shots took SR00 from 8 to 5, then left grip plus B reloaded to 9. Nine more shots reached zero. After 6 loaded and 30 spare, six shots left 8 and 22 following automatic refill. Dry stayed true through redraw, withdrawal, seating and handle travel. A full stroke cleared it without another reload button. The wrist still read 8 and 22. The next three shots reached 5."
+      },
+      "body": {
+        "runs": [
+          "20261221T195127319406Z",
+          "20261221T195357930415Z",
+          "20261221T195505470354Z",
+          "20261221T195609137350Z"
+        ],
+        "observed": "AR01 40 to 41, SR00 5 to 9, HG10 42 to 43. The pouch moved and the new reach worked. Chest binoculars and left iDroid drew and stowed. Simulated upper-body sidearm draw and full-mag handling worked. Standing and crouched draws completed, but the crouched sleeve still occluded part of the grip."
+      }
+    },
+    "follow_up": "Revised short wrist sample handoff, per-eye hand occlusion, earlier collar motion, bounded untracked clavicle rotation and offline photo indicator. The earlier gameplay runs do not certify these changes on Link.",
+    "simulation": {
+      "combinations": 115,
+      "feed_compatible_receivers": 60,
+      "ammo_meshes": 70,
+      "reload_trajectories": 1725,
+      "holstered_sidearms": 25,
+      "peak_attachment_error_mm": 0.172802,
+      "live_weapon_acceptance": false
+    }
+  },
+  "field_workbench_2026_12_21": {
+    "runtime": "Meta XR Simulator, real TPP, scripted head and controller trajectories. Physical headset, live IOBT, grip comfort and haptics remain open.",
+    "physical_headset_checked": false,
+    "storage": "Run IDs identify observations made before scratch removal. Only the requested local films are retained. The edited video is a right source-eye capture with game audio. Final left and right eye samples were inspected separately.",
+    "field": {
+      "mission": 30010,
+      "sequence": "Seq_Game_FreePlay",
+      "garment": "leather jacket",
+      "firearms": [
+        871,
+        873,
+        875
+      ],
+      "support": [
+        374,
+        349,
+        378,
+        361,
+        395,
+        384,
+        354,
+        422
+      ],
+      "items": [
+        0,
+        485,
+        451,
+        492,
+        459,
+        460,
+        483,
+        484
+      ]
+    },
+    "earlier_findings": [
+      "926165cd2c7f missed the camera return beside the deck. On 243b7f07d1db the workbench and gallery were exercised, including cancelled reprints and separate digital deletion.",
+      "The first field presentation showed overbright loose parts at night. Shared stereo scene exposure now drives lit props. A filmed chambering pose also exposed a mismatched aim rotation on moving the right hand.",
+      "In 20261221T053225548275Z camera pickup interfered with an ejected tape. The workbench now clears the door and the presented tape retains priority.",
+      "In 20261221T055425787580Z AR01 refilled from 32 to 41 but the native follow-through removed the seated magazine again. The corrected manual handoff follows the same assembly and wrist, retaining a single visible magazine at the live socket."
+    ],
+    "filmed_candidate": {
+      "dll_sha256": "7635c91dd08b05929481f4183c063252a3783c86966b8b0f78e82c1db2b12650",
+      "ctest_passed": 63,
+      "installer_checks": true,
+      "cabin": [
+        "20261221T060635326172Z left hand inserted a physical tape, ejected with a fingertip and retrieved it. No import was selected.",
+        "20261221T060806536034Z camera shot in both hands, keyboard, marker strokes with each hand, note and print pinned. The returned camera settled at x=0.729 m on the case.",
+        "20261221T060933599430Z filmed camera and print. 20261221T061024099780Z physical Continue reached ACC."
+      ],
+      "sortie": "20261221T061039263091Z failed cleanup after all three route steps reached verified Seq_Game_MissionPreparation_SelectItem. The separate departure 20261221T061118669559Z and arrival 20261221T061138135088Z completed. One dark transition before the loading tips. The same 19 IDs were observed in preparation, transit and free play.",
+      "reload_mode_2": [
+        {
+          "run": "20261221T061347652772Z",
+          "receiver": "HG10 with extended magazine and FL01",
+          "action": "slide, left trigger",
+          "travel_mm": 46,
+          "rounds": [
+            42,
+            43
+          ]
+        },
+        {
+          "run": "20261221T061423157465Z",
+          "receiver": "AR01 / AM10_3",
+          "action": "charging handle, left grip",
+          "travel_mm": 83,
+          "rounds": [
+            40,
+            41
+          ],
+          "pouch_cm": [
+            [
+              -18,
+              -45,
+              -40
+            ],
+            [
+              -25,
+              -48,
+              -32
+            ]
+          ]
+        },
+        {
+          "run": "20261221T061457841195Z",
+          "receiver": "SR00 / AM01_2",
+          "action": "charging handle, left grip",
+          "travel_mm": 81,
+          "rounds": [
+            8,
+            9
+          ]
+        }
+      ],
+      "film": {
+        "file": "output/MGS5VR-Hands-On.mp4",
+        "field_run": "20261221T061739209526Z",
+        "preparation": "20261221T061648954788Z",
+        "rounds": {
+          "AR01": [
+            34,
+            41
+          ],
+          "HG10": [
+            43,
+            43
+          ],
+          "SR00": [
+            9,
+            9
+          ]
+        },
+        "note": "The two full clips show the motion only. No right-trigger samples while reloading. Eleven AR01 follow-through samples showed the magazine joined to its socket. Two repeated slots in the 1,246-frame field take."
+      },
+      "shortcut": "20261221T061852354816Z SR00 conventional left grip + B sequence 9 to 6 to 9. No manual overlay.",
+      "reload_mode_1": "20261221T063100762837Z and 20261221T063132559944Z AR01 41 to 33 to 41. The parked pouch survived the mode change. No action stroke for a partial magazine. All 21 sampled manual follow-through poses matched the live socket.",
+      "simulated_upper_body": "20261221T062048914665Z crouch and 20261221T062333532948Z standing. Five draws per posture, leg scale 1. Maximum measured eye errors 0.0341 and 0.0483 mm. Fixed synthetic elbow poses and pronounced backward looks let the jacket cover part of the pistol.",
+      "compartments": "20261221T062408413103Z Support subindex switch and return. 20261221T062435703965Z night vision selected in both eyes, then previous selection restored. 20261221T062804191254Z all 15 occupied pockets held their own IDs. Both eyes showed fingertips intersecting the middle of item 422, prompting the handle correction."
+    },
+    "handle_candidate": {
+      "dll_sha256": "0f753a04f79c944d34f80eff8dd81bba0671cdbdd1cb38c0697f6e1fe6a7c974",
+      "ctest_passed": 63,
+      "installer_checks": true,
+      "cabin": "20261221T064105659130Z observed workbench loop. Physical tape inserted and ejected, two camera grips, note, keyboard, marker and pins. A pale cut face was visible at the right elbow in the initial cockpit view and during inspection, especially when pointing straight ahead. 20261221T064319498372Z physical Continue reached the ACC.",
+      "sortie": "20261221T064356412542Z all four steps observed through launch. The overall result failed its camera restoration check during the loading prompt. Both eyes showed a dark transition including props then the visible prompt. 20261221T064458706937Z confirmed the verified prompt and disembarked. Retained IDs match the field record above.",
+      "pockets": "20261221T064716222214Z 15 occupied draws, turns and returns. On 422 the fingertips now surround the carry bar with the body below them in both eyes. The other two support models sharing this class have local mesh checks only.",
+      "manual": "20261221T065012309931Z mode 2, AR01 40 to 41, SR00 8 to 9, HG10 42 to 43. Both charging handle strokes reached the stop. Left trigger on the slide reached 98.7%. No right trigger during the reload. All 54 follow-through samples (21, 21, 12) remained at the measured sockets.",
+      "tracking": "20261221T065148014342Z three weapon slots, binoculars and left iDroid. 112 simulated upper-body samples and 14 fallback, leg scales 1, maximum eye error 0.0381 mm. The jacket can hide the sidearm when looking back over the shoulder.",
+      "verification": "Both eyes sampled at the named transitions. Standing, seated and crouched comfort with physical tracking and more outfits still require play."
+    },
+    "sleeve_candidate": {
+      "dll_sha256": "1f0c29bae636af4e415eb9b5adbdf2a0e89cd7664e514c4191d631cfdd9c1612",
+      "ctest_passed": 63,
+      "installer_checks": true,
+      "cabin": "20261221T065926855598Z both camera grips, Eject, retrieval, notes, marker, text and photo pins. Dark recessed inner cuff visible in both eyes, including close arm reaches. 20261221T070137338321Z physical Continue reached ACC.",
+      "sortie": "20261221T070154073681Z all six routed steps passed. Same 19 IDs across preparation, transit and field. Both final eyes exposed bright workbench labels on black between Seq_Game_MissionPreparationEnd and the loading card.",
+      "reload_mode_2": {
+        "run": "20261221T070453147658Z",
+        "prep": "20261221T070441876427Z",
+        "rounds": {
+          "AR01": [
+            40,
+            41
+          ],
+          "SR00": [
+            8,
+            9
+          ],
+          "HG10": [
+            42,
+            43
+          ]
+        },
+        "stroke_mm": [
+          83,
+          81,
+          46
+        ],
+        "measured": "Three top-ups, HG10 slide by left trigger. No firing while manipulating. 11, 11 and 3 samples of seated magazines followed the moving sockets. Counter shows native ammoInWeapons from this run. Reserve was not sampled here. Real time with cuts between draws, 1,006 frames at 30 fps and game audio. Superseded edit retired when the stock comparison was captured. The current video uses the later build."
+      },
+      "reload_mode_1": {
+        "runs": [
+          "20261221T070740201339Z",
+          "20261221T070823770959Z",
+          "20261221T070856451263Z"
+        ],
+        "SR00_loaded": [
+          9,
+          6,
+          3,
+          0,
+          8
+        ],
+        "result": "The third group reached zero at 22.266 s, native manipulation at 22.86 s and 8 at 24.25 s without any B button input. This automatically bypassed physical chambering after an empty magazine."
+      }
+    },
+    "intermediate_check": {
+      "dll_sha256": "7309793d806ee00b0ae0898cf7b50f6d8ecb31f85b0c53b1e7d055aef85c2859",
+      "ctest_passed": 63,
+      "installer_checks": true,
+      "scope": "No gameplay claim. Review caught pending chamber state claiming the support hand while idle. The subsequent build separates support from firing."
+    },
+    "installed": {
+      "dll_sha256": "14b492060c1e8ec68ba92d93c4d17f1424ee5e88530298ec085f361c58579a10",
+      "build_source_sha256": "94703cf64b2dfaa7c216e42816e84460d5a75490994fc0406ed26e7eb70482f1",
+      "deployed": [
+        "TPP",
+        "GZ"
+      ],
+      "gameplay_checked": [
+        "TPP"
+      ],
+      "ctest_passed": 63,
+      "installer_checks": true,
+      "native_lua_fixture_checks": 211,
+      "geometry": {
+        "field_poses": 2349,
+        "field_checks": 305211,
+        "max_join_error_mm": 0.273064,
+        "owned_sidearms": 25,
+        "draw_mm": 125,
+        "offset_mm": 2,
+        "carry_handles": 3,
+        "receiver_count": 58,
+        "owned_feed_meshes": 70,
+        "feed_pairs": 113,
+        "reload_paths": 1695,
+        "reload_checks": 857288,
+        "peak_attachment_error_mm": 0.172802,
+        "limits": "The three field sockets were measured. Other pairings use synthetic sockets. Last-round simulations include early refill, refill during extraction and no automatic refill."
+      },
+      "transition": {
+        "continue": "20261221T073256384917Z",
+        "outfitter": "20261221T073352670125Z",
+        "arrival": "20261221T073454775279Z",
+        "stand": "20261221T073640940264Z",
+        "result": "Physical Continue reached ACC. iDroid, help and loadout passed. The fourth case stopped on a uniform left compositor frame during the intentional fade. Studio availability was false in Seq_Game_MissionPreparationEnd. Left no longer showed the deck. No right sample at the identical instant. Both eyes reviewed on the verified loading prompt, helicopter ride and exit in a separate route in the same session. Mission, firearm and pocket IDs matched the field record."
+      },
+      "ammunition": {
+        "method": "Read-only vars.ammoInWeapons for each slot and Player.GetAmmoStockBySlot(slot,0) first return, checked against vars.ammoStockCounts by ID. Stock includes loaded rounds on these weapons. Reserve in the edit equals stock minus loaded. Independent samples before and after, with weapon changes timed from sampled loaded counts. Underbarrel ammunition excluded.",
+        "top_ups": [
+          {
+            "name": "AR01",
+            "stock_id": 15,
+            "loaded": [
+              40,
+              41
+            ],
+            "reserve": [
+              240,
+              239
+            ],
+            "total": 280
+          },
+          {
+            "name": "SR00",
+            "stock_id": 37,
+            "loaded": [
+              8,
+              9
+            ],
+            "reserve": [
+              34,
+              33
+            ],
+            "total": 42
+          },
+          {
+            "name": "HG10",
+            "stock_id": 5,
+            "loaded": [
+              42,
+              43
+            ],
+            "reserve": [
+              255,
+              254
+            ],
+            "total": 297
+          }
+        ]
+      },
+      "top_up_video": {
+        "file": "output/MGS5VR-Three-Reloads.mp4",
+        "sha256": "16d09fa1a0be27de3c99433df2010ec9d2cf7f775311c0bf9b7962686ef6380c",
+        "run": "20261221T073703656720Z",
+        "mode": 2,
+        "frames": 994,
+        "action_strokes_mm": [
+          83,
+          81,
+          46
+        ],
+        "result": "Both handles reached their stop. HG10 left trigger on slide reached 99.55%. Pouch parked at -25, -48, -32 cm. No right trigger during any reload. All 27 follow-through samples (11, 13, 3) matched the sockets. The cut excludes 7 repeated frames at startup."
+      },
+      "empty_test": {
+        "mode": 1,
+        "receiver": "SR00 / AM01_2",
+        "discharge": [
+          "20261221T073821167648Z",
+          "20261221T073912437337Z",
+          "20261221T073943816848Z"
+        ],
+        "loaded": [
+          9,
+          6,
+          3,
+          0,
+          8
+        ],
+        "total": [
+          42,
+          39,
+          36,
+          33,
+          33
+        ],
+        "automatic": "Zero at 22.641 s. Native manipulation at 23.172 s. Refilled to 8 at 24.469 s with no B pulse. Dry remained set. Support remained through the shot and 19 samples showed zero measured displacement at the socket.",
+        "blocked_trigger": "20261221T074035088264Z redrew the rifle. The firing case intentionally failed its three-shot assertion on the first blocked attempt. Six samples with a physical trigger press, zero XInput right trigger and 8 rounds remaining.",
+        "manual": "20261221T074124018412Z extraction, spare, guide, seating and 81 mm action at 99.245%. Dry cleared at 26.844 s. The separate native reload acknowledgement was false as expected, no B or firing. Loaded stayed 8, total stayed 33.",
+        "after": "20261221T074217454844Z three shots after chambering, 8 to 7 to 6 to 5. Left Grip + B then 5 to 9. Total fell from 33 to 30."
+      },
+      "empty_video": {
+        "file": "output/MGS5VR-Empty-Reload.mp4",
+        "sha256": "e8179d559fb2931451fa9f8b3a0c7398cbb899e4c028946ceeb6d89b4ff39b5b",
+        "mode": 1,
+        "prep": [
+          "20261221T074345943356Z",
+          "20261221T074417613034Z"
+        ],
+        "runs": [
+          "20261221T074507784984Z",
+          "20261221T074542092212Z",
+          "20261221T074603874759Z"
+        ],
+        "frames": 810,
+        "loaded_and_total": [
+          [
+            3,
+            24
+          ],
+          [
+            0,
+            21
+          ],
+          [
+            8,
+            21
+          ],
+          [
+            8,
+            21
+          ],
+          [
+            5,
+            18
+          ]
+        ],
+        "result": "Real-time cuts between the final three shots, the manual change and three more shots. The automatic refill and trigger lock are labelled. Full 81 mm stroke, no second native reload. Repeated frames during source startup were outside the edit."
+      },
+      "limits": "Edited overlays belong to the videos. No independent chamber inventory, loose world magazines or per-weapon certification. Real IOBT, headset comfort, haptics, other outfits and the right-eye departure fade need physical review. No GZ gameplay or release acceptance.",
+      "cleanup": "Original controls, photo board, six personal photos, runtime, TPP and GZ INIs and published DLL verified by hash. Owned session closed, Steam retained. Both installed DLLs verified."
+    }
+  },
+  "headset_handoff_2026_12_19": {
+    "dll_sha256": "4309830f1621570b36e06097cf656f99b2c6d74c287af6ea54791cd52ec1ba01",
+    "runtime": "Meta XR Simulator",
+    "scope": "GZ Continue into the night mission through Pause and return. The latest joint TPP cabin observation is on 090e169210cb. No physical headset or complete mission acceptance.",
+    "physical_headset_checked": false,
+    "steam_pid": 10572,
+    "gz": {
+      "root_pid": 46556,
+      "game_pid": 28476,
+      "first_three_presents_returned": true,
+      "preview": [
+        1280,
+        720
+      ],
+      "native": [
+        3840,
+        2160
+      ],
+      "runtime_hz": 90,
+      "joined_to_first_projection_ms": 249,
+      "pending_menu_frames_at_entry_and_resume": [
+        4,
+        4
+      ],
+      "seconds_until_pause": 171.609,
+      "window_fields": [
+        "whole_5s_windows",
+        "median_submissions_fps",
+        "median_new_pairs_fps",
+        "repeated_or_empty",
+        "empty",
+        "max_image_age_ms",
+        "median_native_pairs_fps",
+        "median_scene_gpu_ms",
+        "delayed_pairs"
+      ],
+      "until_pause": [
+        33,
+        84.38,
+        37.48,
+        7853,
+        0,
+        156,
+        37.44,
+        11.41,
+        0
+      ],
+      "seconds_through_pause_return": 204.594,
+      "presentation_windows_through_pause_return": 40,
+      "presentation_frames": 17022,
+      "empty_submissions": 0,
+      "retained_over_500_ms": 0,
+      "menu_window_max_image_age_ms_in_order": [
+        156,
+        134,
+        135,
+        153
+      ],
+      "matrix_records": 2754,
+      "owner_records": 41,
+      "completed_command_pairs": 7084,
+      "command_errors": 0,
+      "observed": [
+        "Continue and Start Mission reached the overlook. The native GZ terminal appeared at the left wrist. Two independent Menu opens and closes returned to play, including a turn toward the reader on the second visit. No empty submissions on either return.",
+        "The left wrist showed the weapon card. The rifle raised and lowered. Muzzle and collision query alignment were reported. Both eyes showed Pause, then the field after closing it without selecting a command."
+      ],
+      "limits": "Sequential captures can straddle a transition. Short samples cannot establish continuous contact or mission completion. No fire, reload or optic check in this run. Previous candidate observations remain separate.",
+      "timing_method": "Two five-second windows per state, ending at least six seconds after entry and before the next action. Native and XR windows run independently. Each row contains XR, age, scene, then wait, tracking, consume, upload, submit and total. XR contains submissions/s, fresh pairs/s, repeats or empty, empty. Age is maximum image age in ms. Scene contains mean GPU and CPU ms, then count of native intervals over budget. Each stage contains p50 and p95 upper bounds in ms, maximum ms and count over the 11.111 ms period.",
+      "timings": {
+        "field": [
+          [[81.25,34.34,235,0],89,[13.04,7.08,171],[6.75,10.25,14.068,12],[0.75,2,9.959,0],[0.25,0.25,4.012,0],[0.25,0.5,3.127,0],[4.5,12.5,16.97,32],[12,20.75,26.473,226]],
+          [[82.8,33.72,246,0],100,[13.4,5.84,171],[7,10.25,13.673,3],[0.75,1.75,5.588,0],[0.25,0.25,3.428,0],[0.25,0.5,0.74,0],[3.75,11.5,16.659,26],[12,20.25,26.23,218]]
+        ],
+        "open": [
+          [[83.7,36.96,234,0],99,[11.33,3.9,188],[7.25,9.75,20.238,5],[0.75,2,37.177,1],[0.25,0.25,4.175,0],[0.25,0.5,2.054,0],[2,11,15.417,19],[11.5,20.5,60.121,214]],
+          [[84.4,37.51,235,0],89,[11.1,4.17,188],[7.5,10.25,13.617,10],[0.75,2,5.098,0],[0.25,0.25,3.347,0],[0.25,0.5,2.26,0],[2.25,10.5,15.91,14],[11.5,20.5,25.599,222]]
+        ],
+        "stowed": [
+          [[82.97,35.7,237,0],89,[13.23,5.74,177],[7,10,14.317,6],[0.75,2.5,8.073,0],[0.25,0.25,5.453,0],[0.25,0.5,3.279,0],[4.25,11.25,15.715,20],[12.25,20.75,25.716,230]],
+          [[83.6,35.51,241,0],90,[12.64,5.55,179],[7.25,10,13.808,8],[0.75,1.75,5.884,0],[0.25,0.25,1.362,0],[0.25,0.5,1.21,0],[4.25,11.25,17.928,22],[11.5,20.5,27.563,213]]
+        ],
+        "reopened": [
+          [[84.38,34.51,250,0],90,[12.49,3.56,174],[6.5,9.75,13.327,4],[0.75,1.75,11.216,1],[0.25,0.25,2.719,0],[0.25,0.5,3.529,0],[4.25,10.75,18.369,19],[11.5,19,27.914,218]],
+          [[84.65,36.33,242,0],100,[11.91,4.29,184],[7.25,9.5,13.261,4],[0.75,1.25,5.196,0],[0.25,0.25,4.546,0],[0.25,0.5,3.697,0],[3,10.5,16.216,15],[11.25,20.25,25.844,213]]
+        ],
+        "back_in_play": [
+          [[84.43,38.12,232,0],89,[11.4,4.85,192],[7.75,9.75,13.877,7],[0.75,2,4.79,0],[0.25,0.25,4.668,0],[0.25,0.5,5.503,0],[2.25,10.75,15.684,17],[12,20.75,25.448,223]],
+          [[87.88,39.74,241,0],79,[11.39,4.22,198],[7,9.5,11.915,3],[0.75,2,10.13,0],[0.25,0.25,5.581,0],[0.25,0.25,0.586,0],[2.75,8.75,14.879,6],[11.25,18.75,24.592,220]]
+        ]
+      }
+    },
+    "cleanup": "The last action closed Pause. Inputs and poses released, Steam retained, owned test processes stopped and temporary runtime restored. Original log prefix verified. Raw test scratch removed."
+  },
+  "gz_field_replay_2026_12_19": {
+    "dll_sha256": "2a39be36900dee6e4cf3eaaeeb4261c0b737e5a1fdf69123138333f1b5cedd0e",
+    "runtime": "Meta XR Simulator",
+    "scope": "GZ night overlook. Final eye samples are sequential. TPP had automated checks only on this revision.",
+    "physical_headset_checked": false,
+    "steam_pid": 10572,
+    "window_fields": [
+      "whole_5s_windows",
+      "median_submissions_fps",
+      "median_new_pairs_fps",
+      "repeated_or_empty",
+      "empty",
+      "max_image_age_ms",
+      "median_native_pairs_fps",
+      "median_scene_gpu_ms",
+      "delayed_pairs"
+    ],
+    "gz": {
+      "root_pid": 29180,
+      "game_pid": 46780,
+      "first_three_presents_returned": true,
+      "preview": [
+        1280,
+        720
+      ],
+      "native": [
+        3840,
+        2160
+      ],
+      "joined_to_first_projection_ms": 261,
+      "pending_menu_frames": 5,
+      "seconds_through_optic_stow": 223.693,
+      "whole": [
+        44,
+        81.31,
+        33.57,
+        10498,
+        4,
+        211,
+        33.39,
+        13.83,
+        6
+      ],
+      "before_optics": [
+        35,
+        81.32,
+        33.77,
+        8191,
+        4,
+        211,
+        33.75,
+        13.54,
+        3
+      ],
+      "equipped": [
+        6,
+        76.28,
+        24.94,
+        1543,
+        0,
+        179,
+        25.32,
+        21.54,
+        3
+      ],
+      "matrix_records": 2853,
+      "owner_records": 42,
+      "completed_command_pairs": 7904,
+      "command_errors": 0,
+      "observed": [
+        "Both eyes showed Start Mission, the overlook and two separate map opens. During the second visit the left wrist turned with the handset and screen. Both closes returned control.",
+        "Two gaps of two submissions each. The first began 96 ms after Menu, the second 104 ms after Menu. Both now retained tagged sources. The map and field generations were 1 to 2 and 3 to 4. Source ages 145 and 113 ms. Valid headset and view flags, activation 1, only rejection flag 2 and 30 ms rig ages.",
+        "The wrist magazine count changed from 30 to 29 across one 150 ms fire input. The rifle returned from ready, native muzzle alignment and aim collision were reported. The physical binocular reached eye relief, accepted support grip, zoom input and a native intel request. The anti-air gun response appeared in subtitles. Stow returned to play."
+      ],
+      "limits": "No hit, reload, continuous headset or mission acceptance. All 44 measured windows produced new pairs. The headset refresh target remains unmet."
+    },
+    "cleanup": "Pose and control overrides released, map stowed, owned session closed, Steam retained. Temporary runtime and log changes restored. Reviewed scratch removed.",
+    "next": "Compare the accepted handset and the immediately following live field directly at presentation. The two input observations can miss their common edge."
+  },
+  "cuff_and_map_replay_2026_12_19": {
+    "dll_sha256": "090e169210cb238b209f594abe2c94bf5cfeafb895b95f9a896b91f722051199",
+    "runtime": "Meta XR Simulator",
+    "scope": "First completed FOB notice and cabin handset in TPP. Both native map returns, wrist and rifle at the GZ night overlook.",
+    "physical_headset_checked": false,
+    "steam_pid": 10572,
+    "window_fields": [
+      "whole_5s_windows",
+      "median_submissions_fps",
+      "median_new_pairs_fps",
+      "repeated_or_empty",
+      "empty",
+      "max_image_age_ms",
+      "median_native_pairs_fps",
+      "median_scene_gpu_ms",
+      "delayed_pairs"
+    ],
+    "tpp": {
+      "game_pid": 50968,
+      "first_three_presents_returned": true,
+      "startup_native": [
+        1024,
+        576
+      ],
+      "native": [
+        2368,
+        2576
+      ],
+      "preview": [
+        1280,
+        720
+      ],
+      "continue_to_close_ms": 122,
+      "acc_through_walk": [
+        7,
+        89.96,
+        85.21,
+        183,
+        0,
+        233,
+        96.44,
+        8.31,
+        2
+      ],
+      "matrix_records": 453,
+      "owner_records": 51,
+      "consumer_records": 73,
+      "completed_command_pairs": 7339,
+      "command_errors": 0,
+      "observed": [
+        "Both final eyes showed the Continue tape and cabin. No empty submissions. The rigid forearm shell 84a05cae227380b1 matched the root and the paused update refreshed both modular parts. Completed FOB guidance released native pause and restored prior menu restrictions.",
+        "Two handheld cycles, independent reopening, left-hand movement and a 0.244 m walk with the map open. Final Menu stow returned to the cabin."
+      ],
+      "limits": "The first moving-hand captures straddled a guide change. Sequential eye captures cannot verify continuous contact. Unfinished guides and headset fit remain unverified."
+    },
+    "gz": {
+      "root_pid": 12168,
+      "game_pid": 51508,
+      "first_three_presents_returned": true,
+      "preview": [
+        1280,
+        720
+      ],
+      "native": [
+        3840,
+        2160
+      ],
+      "joined_to_first_projection_ms": 177,
+      "pending_menu_frames": 5,
+      "seconds_through_rifle_return": 127.279,
+      "whole": [
+        25,
+        80.88,
+        33.35,
+        5776,
+        2,
+        400,
+        33.35,
+        12.97,
+        17
+      ],
+      "matrix_records": 1963,
+      "owner_records": 42,
+      "completed_command_pairs": 4310,
+      "command_errors": 0,
+      "observed": [
+        "Both eyes reached Continue, Start Mission and the night overlook. Open and separate reopen showed the left-hand map. Wrist and rifle raise/lower returned to play. The sequential captures spanned transitions.",
+        "Each stow lost one submission. 92 and 103 ms after Menu the rig rejected just the pose, ages 35 and 34 ms. At native generations 2 and 4 the accepted pairs were 66 and 67 ms old. Neither carried a tracked draw owner. No other empty submissions in the sample."
+      ],
+      "limits": "No physical play, mission or sustained performance sign-off."
+    },
+    "cleanup": "Temporary poses released. Both menus closed. Original per-game runtime and log prefixes restored. Owned sessions and readers closed, raw scratch removed, Steam retained.",
+    "next": "Prevent the GZ camera-only stow draw from replacing the last accepted tracked pair. Check native map use and adjacent physical interactions together."
+  },
+  "game_swapchain_replay_2026_12_19": {
+    "dll_sha256": "3aaebe5f1b5b5229ab2885e1505105ccb122952b5da67dba06cfb8a7867305d3",
+    "runtime": "Meta XR Simulator",
+    "scope": "Per-game swapchain startup, completed FOB notice in TPP and GZ night overlook. No physical-headset or mission acceptance.",
+    "physical_headset_checked": false,
+    "steam_pid": 10572,
+    "window_fields": [
+      "whole_5s_windows",
+      "median_submissions_fps",
+      "median_new_pairs_fps",
+      "repeated_or_empty",
+      "empty",
+      "max_image_age_ms",
+      "median_native_pairs_fps",
+      "median_scene_gpu_ms",
+      "delayed_pairs"
+    ],
+    "tpp": {
+      "game_pid": 30712,
+      "first_three_presents_returned": true,
+      "startup_native": [
+        1024,
+        576
+      ],
+      "native": [
+        2368,
+        2576
+      ],
+      "preview": [
+        1280,
+        720
+      ],
+      "continue_to_close_ms": 122,
+      "acc_through_walk": [
+        7,
+        87.81,
+        75.34,
+        478,
+        0,
+        267,
+        94.05,
+        9.9,
+        2
+      ],
+      "matrix_records": 480,
+      "owner_records": 58,
+      "consumer_records": 76,
+      "completed_command_pairs": 7601,
+      "command_errors": 0,
+      "observed": [
+        "Both eyes at Continue, cabin arrival, two stow and reopen cycles and a 0.243 m walk. No empty submissions. The moving-hand checks passed. A sampled paused guide handset had a valid skin and device.",
+        "During the first FOB notice only one arm part refreshed. The player arm assembly also supplied a previously excluded rigid shell, 84a05cae227380b1. Its sole joint was LFOREARM with parent -1 and a matching body root."
+      ],
+      "limits": "The two compositor captures were sequential and straddled a notice. No continuous motion or unfinished guide acceptance."
+    },
+    "gz": {
+      "root_pid": 42120,
+      "game_pid": 53980,
+      "first_three_presents_returned": true,
+      "preview": [
+        1280,
+        720
+      ],
+      "native": [
+        3840,
+        2160
+      ],
+      "joined_to_first_projection_ms": 222,
+      "pending_menu_frames": 3,
+      "seconds_through_optic_stow": 295.599,
+      "whole": [
+        58,
+        80.5,
+        33.16,
+        13912,
+        5,
+        224,
+        33.24,
+        14.24,
+        7
+      ],
+      "equipped": [
+        14,
+        80.26,
+        25.64,
+        3838,
+        0,
+        224,
+        25.11,
+        20.05,
+        5
+      ],
+      "matrix_records": 4477,
+      "owner_records": 98,
+      "completed_command_pairs": 9736,
+      "command_errors": 0,
+      "observed": [
+        "Normal Continue and Start Mission. Both final eyes showed the night overlook, the left-hand display, the wrist readout and a rifle raise and lower. Native aim collision and muzzle alignment reported. Physical binoculars, support grip, zoom input, an accepted anti-air gun Call, corresponding subtitle and stow were observed.",
+        "First map stow lost two submissions starting 106 ms after Menu with 145 ms image age and 32 ms rig age. Second stow lost three starting 96 ms after Menu with 86 ms image age and 59 ms rig age. Both gaps retained valid tracking, activation 1 and only pose rejection flag 2. Stow and separate reopen worked. No other gaps in the measured windows."
+      ],
+      "limits": "Before mission control, XR submission stalled for 38,210 ms during the autosave notice. Separate system-wide GPU sample showed 11,605 of 12,282 MiB allocated. Most usage was outside the game and simulator. Causality unproven. No continuous, mission or physical pass."
+    },
+    "cleanup": "Temporary poses released. Both menus closed. Original per-game runtime and log prefixes restored. Owned sessions and readers closed, raw scratch removed, Steam retained.",
+    "next": "Add the second observed rigid shell to the validated arm parts. Track the actual GZ handheld generation across the first native return to play and check both stows."
+  },
+  "first_present_and_guide_2026_12_19": {
+    "dll_sha256": "f9a099f7f7944c67eb79157eb3e5eb98e218d0fa98d61ea4f2f73695294b105c",
+    "runtime": "Meta XR Simulator",
+    "scope": "TPP startup and completed-save ACC. Separate GZ initialization failure. This intermediate build is superseded for testing.",
+    "physical_headset_checked": false,
+    "window_fields": [
+      "whole_5s_windows",
+      "median_submissions_fps",
+      "median_new_pairs_fps",
+      "repeated_or_empty",
+      "empty",
+      "max_image_age_ms",
+      "median_native_pairs_fps",
+      "median_scene_gpu_ms",
+      "delayed_pairs"
+    ],
+    "tpp": {
+      "game_pid": 50584,
+      "steam_pid": 10572,
+      "first_three_presents_returned": true,
+      "native": [
+        2368,
+        2576
+      ],
+      "preview": [
+        1280,
+        720
+      ],
+      "title_first_confirmation_to_close_ms": 211,
+      "empty_submissions": 0,
+      "acc_seconds": 112.748,
+      "acc_windows": [
+        21,
+        48.95,
+        37.88,
+        1343,
+        0,
+        689,
+        55.72,
+        16.26,
+        84
+      ],
+      "retained_over_500_ms": 9,
+      "clean_parse_counts": {
+        "matrices": 881,
+        "owner": 108,
+        "consumers": 136
+      },
+      "command_pairs": 14164,
+      "command_errors": 0,
+      "observed": [
+        "Normal title and Continue tape into ACC on mission 40010. Both eyes reviewed. No recurrence of the first Present crash or five empty submissions on this run.",
+        "On the first open, completed FOB mode 10 paused the game before Help took control. Three samples had no solved rig or device. Fresh tracking moved the left hand 20 degrees but the camera still reported the preceding palm. Both eyes then showed a separate stationary cuff during Help. One arm part refreshed. Ordinary Menu cleanup returned control.",
+        "After the notice cleared, two open, move and stow cycles, immediate reuse and a 0.2475 m walk passed. Six sampled handheld palm orientation errors below 0.001 degrees. Both eyes reviewed. No full body solution in these samples. No unfinished tutorial or physical proof."
+      ]
+    },
+    "gz": {
+      "game_pid": 53352,
+      "entered_xr": false,
+      "observed": "ResizeBuffers re-entered capture while the same thread held the capture lock. The forwarded call returned through the Steam overlay to the same mod method. The stack shows the second mutex acquisition throwing. No map replay on this build."
+    },
+    "cleanup": "Both owned sessions closed. The original log prefixes were verified after trimming test additions. Scratch and the WER dump retired. Steam retained.",
+    "next": "Keep the game swapchain separate from other DXGI clients. Validate resize and startup, then check paused iDroid handoff, arm parts and GZ map stow."
+  },
+  "stereo_replay_2026_12_19": {
+    "dll_sha256": "9d7e8dea0191923293865db6c66161176b856306c223f30e3db4445105db5f33",
+    "runtime": "Meta XR Simulator",
+    "scope": "GZ follow-up after the bounded transfer change. Separate TPP startup failure before XR. No physical or mission acceptance.",
+    "physical_headset_checked": false,
+    "steam_pid": 10572,
+    "window_fields": [
+      "whole_5s_windows",
+      "median_submissions_fps",
+      "median_new_pairs_fps",
+      "repeated_or_empty",
+      "empty",
+      "max_image_age_ms",
+      "median_native_pairs_fps",
+      "median_scene_gpu_ms",
+      "delayed_pairs"
+    ],
+    "gz": {
+      "root_pid": 52020,
+      "game_pid": 46016,
+      "preview": [
+        1280,
+        720
+      ],
+      "native": [
+        3840,
+        2160
+      ],
+      "eye_image": [
+        1680,
+        1760
+      ],
+      "eye_rectangles": [
+        [
+          0,
+          0,
+          1353,
+          1730
+        ],
+        [
+          327,
+          0,
+          1353,
+          1730
+        ]
+      ],
+      "runtime_hz": 90,
+      "joined_to_first_projection_ms": 337,
+      "pending_menu_frames": 6,
+      "seconds_through_second_stow": 400.36,
+      "whole": [
+        79,
+        64.11,
+        24.38,
+        15196,
+        4,
+        557,
+        24.46,
+        19.69,
+        673
+      ],
+      "before_optics": [
+        5,
+        52.35,
+        20.98,
+        813,
+        0,
+        332,
+        18,
+        38.15,
+        33
+      ],
+      "equipped": [
+        31,
+        61.02,
+        18.58,
+        6279,
+        0,
+        557,
+        18.65,
+        32.81,
+        316
+      ],
+      "after_stow": [
+        41,
+        76.94,
+        32.37,
+        7632,
+        4,
+        462,
+        31.85,
+        13.81,
+        322
+      ],
+      "windows_without_new_pairs": 0,
+      "presentations_over_500_ms": 3,
+      "render_checks": {
+        "valid_matrices": 4846,
+        "owner_records": 58,
+        "completed_command_pairs": 10730,
+        "failures": 0
+      },
+      "observed": [
+        "Night overlook, both eyes reviewed. Support grip, 2x and 4x, 79 m tower guard. Owner 30 marked, cleared, marked again and cleared individually.",
+        "Tower Call produced a hint and no confirmed response. A separate Call on the anti-air gun produced native intel and a matching subtitle.",
+        "Rifle raised and lowered, wrist weapon card visible, muzzle aligned in telemetry. A brief fire input was sent. Impact, ammo change and reload remain unconfirmed.",
+        "Left-hand map opened, stowed, reopened and stowed. Both closes had a brief interruption. Four empty submissions total. Each began 116 ms after the tap with the same camera, player and activation, valid tracking and only pose mismatch flag 2. Initial image and rig ages were 89/61 and 78/39 ms."
+      ],
+      "limits": "No matched-load comparison. The largest retained image age exceeds the admission limit because an already admitted pair may repeat. No sustained cadence claim."
+    },
+    "tpp": {
+      "game_pid": 36384,
+      "entered_xr": false,
+      "observed": "The first 1024x576 native Present published a frame but did not return. The WER dump showed more than 12,000 consecutive Steam overlay return addresses above the mod's Present forward call. A write fell below the thread stack. Startup order was not independently isolated.",
+      "next": "Separate capture forwarding from the shared DXGI entry detour and replay Continue on the checked candidate."
+    },
+    "cleanup": "Closed both owned sessions and reviewed the relevant diagnostics. Raw captures and crash dump retired. Steam left running. No pin change."
+  },
+  "pre_headset_replay_2026_12_19": {
+    "dll_sha256": "902653ffafb836a6aec1855002bcee2ce673a3ba4bcef56fe9a89be6ece39f55",
+    "runtime": "Meta XR Simulator",
+    "scope": "Two bounded development sessions before changing GPU delivery and Continue. Each reached native player control. No mission completion or physical acceptance.",
+    "physical_headset_checked": false,
+    "preview": [
+      1280,
+      720
+    ],
+    "eye_image": [
+      1680,
+      1760
+    ],
+    "eye_rectangles": [
+      [
+        0,
+        0,
+        1353,
+        1730
+      ],
+      [
+        327,
+        0,
+        1353,
+        1730
+      ]
+    ],
+    "period_ms": 11.111,
+    "steam_pid": 10572,
+    "window_fields": [
+      "whole_5s_windows",
+      "median_submissions_fps",
+      "median_new_pairs_fps",
+      "repeated_or_empty",
+      "empty",
+      "max_image_age_ms",
+      "median_native_pairs_fps",
+      "median_scene_gpu_ms"
+    ],
+    "tpp": {
+      "pid": 17228,
+      "canvas": [
+        2368,
+        2576
+      ],
+      "route": "Autosave and login screens, physical Continue tape, ACC mission 40010 Seq_Game_MainGame on completed FOB state 127. No sortie or purchase.",
+      "observed": [
+        "Both final eyes showed the rack and arrival. The two 33-second compositor recordings sampled 84 left and 80 right frames independently. They did not sample every display refresh.",
+        "Two ordinary Menu stows, separate reopens and walking 0.246 m with the handset open. The second motion moved the rendered handset with the left palm. Stow removed device and panel.",
+        "Weapons/Items, Buddy Equipment, Helicopter and Security Devices appeared in both eyes across the session. Back to cabin, immediate reopen and one-tap stow worked after waiting for native loading.",
+        "The last combined route opened Security Devices then Weapons/Items and returned through Back to cabin control. The test used the selected row visible in the game."
+      ],
+      "interruptions": [
+        "The first moving-hand sample had a native Pause over the iDroid. The panel moved off the hand and the device was untracked. A later daily notice and an event notice took over navigation with the ordinary popup flag clear.",
+        "Three tab attempts missed a held-button assertion although the Mother Base page appeared. One native LB pulse lasted 67 ms. Back assertions expecting an open iDroid also failed when Back returned from the map to the cabin.",
+        "A Back during loading left the grid active. Subsequent Back actions moved up one level each. A timed case stopped on the Mother Base root. Cleanup returned control. No unfinished tutorial was available."
+      ],
+      "continue": {
+        "empty_submissions": 5,
+        "first_empty_ms_from_confirm": 117,
+        "before_title_closed_ms": 83,
+        "rig_reject_flags": 2,
+        "rig_age_ms_at_starts": [
+          80,
+          143
+        ],
+        "pair_age_ms_at_starts": [
+          89,
+          145
+        ],
+        "source_sequences": [
+          12995,
+          12997
+        ],
+        "activation": 1,
+        "tracking_valid": true
+      },
+      "windows": {
+        "arrival_closed": [
+          5,
+          71.71,
+          54.14,
+          626,
+          0,
+          2622,
+          68.86,
+          11.95
+        ],
+        "after_walk_stow": [
+          24,
+          51.03,
+          38.91,
+          2549,
+          0,
+          47655,
+          62.9,
+          15.45
+        ],
+        "open_map_after_notices": [
+          7,
+          55.19,
+          42.51,
+          439,
+          0,
+          123,
+          62.83,
+          15.71
+        ],
+        "closed_after_map_back": [
+          9,
+          51.12,
+          39.34,
+          521,
+          0,
+          294,
+          64.8,
+          15.02
+        ],
+        "last_development_route": [
+          6,
+          88.81,
+          72.37,
+          434,
+          0,
+          455,
+          74.28,
+          9.22
+        ],
+        "cabin_including_these_samples": [
+          167,
+          71.66,
+          54.14,
+          13247,
+          0,
+          47655,
+          66.95,
+          11.95
+        ]
+      },
+      "stall": "Nine consecutive whole windows had no new projected pair. During 38.625 s inside the stall, 20 camera samples remained applied to the same player and camera. Completed stereo pairs increased from 5517 to 5862. One window reached 16.13 native pairs/s with 0 new projected pairs/s.",
+      "diagnostics": {
+        "matrix_lines": 3313,
+        "owner_lines": 444,
+        "consumer_lines": 488,
+        "invalid_json_lines": 0
+      }
+    },
+    "gz": {
+      "root_pid": 39020,
+      "pid": 49344,
+      "canvas": [
+        3840,
+        2160
+      ],
+      "route": "Autosave, Continue, Start Mission on the existing save, night overlook. No firing, extraction, operation or difficulty verdict.",
+      "first_projection_ms_from_player_head": 121653,
+      "blackout": "Both final eyes showed black while the active camera retained the loading panel. One checkpoint had 547 completed command pairs. No empty layer count signalled this failure.",
+      "observed": [
+        "Both eyes recovered world, hands, forearms, raised weapon and left wrist card. No empty submissions reproduced on the sampled weapon raise and lower. Separate eye captures straddled the transition and a later pair showed both lowered.",
+        "Supported binoculars reached 2x and 4x. Radio answered for a non-guard floodlight. The retained tower pose stalled. This session did not establish guard mark, clear or map acceptance.",
+        "After a confirmed stow the compositor retained the equipped view. Sampled mailbox completions continued and expired images were discarded. Shared GPU utilization reached 100 percent with 10728 of 12282 MiB in use. No other apps were changed."
+      ],
+      "windows": {
+        "initial_black_panel": [
+          23,
+          18.67,
+          0,
+          2182,
+          0,
+          null,
+          5.3,
+          176.38
+        ],
+        "before_optic": [
+          16,
+          83.09,
+          37.55,
+          3560,
+          0,
+          511,
+          37.29,
+          11.71
+        ],
+        "equipped": [
+          72,
+          46.97,
+          9.79,
+          12669,
+          0,
+          51567,
+          15.27,
+          48.52
+        ],
+        "after_stow": [
+          15,
+          23.33,
+          0,
+          1702,
+          0,
+          131990,
+          6.5,
+          141.29
+        ]
+      },
+      "diagnostics": {
+        "matrix_lines": 6088,
+        "owner_lines": 62,
+        "invalid_json_lines": 0
+      }
+    },
+    "cleanup": "Released inputs and restored test poses. Closed both owned sessions and restored the per-game runtime. Retained Steam. Removed new capture scratch and verified the original log bytes. Raw media is unavailable.",
+    "next": "Test bounded same-owner delivery and Continue on the checked build. Verify all five gates on wired Quest Link. Keep gameplay ledgers separate by game and difficulty."
+  },
+  "gameplay_review_2026_12_19": {
+    "dll_sha256": "f767bdf694645c30819c09a4e2c1a167bba9ec5430141abb528f87b17e9455d0",
+    "runtime": "Meta XR Simulator",
+    "scope": "Before the December cabin and recon changes. Both final eyes reviewed at sampled transitions. No continuous replay, operation completion, unfinished tutorial or physical headset acceptance.",
+    "preview": [
+      1280,
+      720
+    ],
+    "steam_pid": 10572,
+    "tpp": {
+      "pid": 31440,
+      "canvas": [
+        2368,
+        2576
+      ],
+      "period_ms": 11.111,
+      "route": "Continue to ACC, mission 40010, Seq_Game_MainGame, FOB state 127 and tutorial mode 0.",
+      "observed": [
+        "Walking, ordinary left-hand iDroid opening and stow, immediate reopening and hand motion. A viewing grip showed the Afghanistan map and palm together. The identity test pose showed the edge of the display.",
+        "Both eyes showed Weapons/Items, Buddy Equipment, Security Devices and Helicopter grids. Down and Back were exercised. No purchases or deployment."
+      ],
+      "interruptions": [
+        "Daily bonus and PF Grade notices interrupted navigation with ordinary popup inactive. An incidental cursor marker was cleared and the blank cursor verified.",
+        "The first Weapons/Items upward precondition and a previous-tab held-state check failed. A visible page alone does not verify repeat navigation and Back through all four trees.",
+        "A 100 ms Menu tap gave START in packet 177, neutral in 178 and START in 180. Packet 179 was not sampled. The terminal closed after 45 ms and reopened 68 ms later without a new press. Still open after eight seconds. Back recovered and inputs were released."
+      ],
+      "near_helicopter_approximately_5s": {
+        "phase": [
+          "closed",
+          "open",
+          "stowed"
+        ],
+        "submits": [
+          260,
+          322,
+          292
+        ],
+        "submit_fps": [
+          51.92,
+          64.27,
+          58.39
+        ],
+        "new_pair_fps": [
+          34.74,
+          40.52,
+          38.79
+        ],
+        "repeats": [
+          86,
+          119,
+          98
+        ],
+        "empty": [
+          0,
+          0,
+          0
+        ],
+        "submit_p50_ms": [
+          11.25,
+          10,
+          10.5
+        ],
+        "submit_p95_ms": [
+          17.75,
+          12.25,
+          14
+        ],
+        "submit_max_ms": [
+          24.55,
+          13.986,
+          17.851
+        ],
+        "over_budget": [
+          125,
+          65,
+          91
+        ],
+        "nearest_native_gpu_mean_ms": [
+          29.6,
+          16.68,
+          15.72
+        ],
+        "nearest_native_cpu_mean_ms": [
+          4.59,
+          3.8,
+          3.3
+        ]
+      },
+      "session_sample": {
+        "frames": 59100,
+        "theatre": 4721,
+        "projection": 54371,
+        "empty_stereo_at_initial_transition": 7,
+        "retained": 2389,
+        "max_image_age_ms": 5488,
+        "note": "These samples cannot identify the cause of the reported idle blackout."
+      }
+    },
+    "gz": {
+      "root_pid": 37272,
+      "pid": 18280,
+      "canvas": [
+        3840,
+        2160
+      ],
+      "eye_image": [
+        1680,
+        1760
+      ],
+      "eye_rectangles": [
+        [
+          0,
+          0,
+          1353,
+          1730
+        ],
+        [
+          327,
+          0,
+          1353,
+          1730
+        ]
+      ],
+      "launch": "Steam twice reported WaitingPrevProcess AppError_16 after exit. A hidden preview produced no frames. A normal preview with scoped Steam identity reached the autosave notice.",
+      "route": "Autosave OK, Continue, Start Mission, Ground Zeroes night tutorial overlook. Difficulty unverified.",
+      "observed": [
+        "Physical binoculars, zoom, 79 m guard and character mark index 30. Radio requested and response observed. First combined clear did not clear. Separate clear of index 30 removed the mark. Binoculars stowed.",
+        "Left-hand iDroid opened and stowed. Right-hand firearm raised and lowered without firing. Weapon card on left wrist. Explicit spatial Pause then Back to gameplay. No objective, extraction or results."
+      ],
+      "before_pause": {
+        "windows_5s": 79,
+        "frames": 22930,
+        "median_submit_fps": 64.57,
+        "median_new_pair_fps": 24.99,
+        "repeated_or_empty": 15496,
+        "empty": 11,
+        "submit_over_budget": 7118,
+        "retained_over_500_ms": 2433,
+        "max_image_age_ms": 23756,
+        "optic_stall": {
+          "submits": 163,
+          "new_pairs": 0,
+          "native_fps": 10.11,
+          "gpu_mean_ms": 86.06,
+          "cpu_mean_ms": 73.43
+        }
+      },
+      "weapon_transition": {
+        "reason": "rigFrameMismatch",
+        "reject_flags": 2,
+        "activation": 1,
+        "epoch": 2,
+        "frames": [
+          28512,
+          28669
+        ],
+        "rig_age_ms": [
+          58,
+          142
+        ],
+        "image_age_ms": [
+          124,
+          373
+        ],
+        "source_pairs": [
+          14523,
+          14572
+        ],
+        "scope": "Tracked head and both views, no layer during raise and lower. Only two empty frames assigned this cause."
+      },
+      "diagnostics": "Ten malformed lines out of 4651 camera lines. Concurrent reporting paths shared a stream. The corrected writer has yet to be observed in game."
+    },
+    "load": "Uncontrolled concurrent GPU load on an RTX 4070 SUPER. Utilization reached 100 percent and remained elevated after exit. These samples do not establish standalone headset performance.",
+    "cleanup": "Menus closed, input released, owned processes closed. Steam retained. Per-game runtime leases restored. Control and configuration hashes matched. Scratch media and diagnostic data retired after review.",
+    "next": "docs/RELEASE_PLAN.md",
+    "physical_headset_checked": false
+  },
+  "gz_startup_2026_12_19": {
+    "dll_sha256": "f767bdf694645c30819c09a4e2c1a167bba9ec5430141abb528f87b17e9455d0",
+    "runtime": "Meta XR Simulator",
+    "scope": "Input-free observation, both final compositor eyes at startup logo and autosave notice. No mission entry or continuous playback claim.",
+    "native_canvas": [3840, 2160],
+    "preview": [1280, 720],
+    "cleanup": "Session closed with Steam retained. Late room helper refused after game exit. No game or simulator process remained. Settings unchanged. Scratch retired.",
+    "physical_headset_checked": false
+  },
+  "gz_launch_review_2026_12_19": {
+    "scope": "Installed Ground Zeroes 1.0.0.5, launcher preflight and isolated fixtures",
+    "before": "The headset check rejected the actual GZ directory and requested mgsvtpp.exe.",
+    "after": "Meta Link CheckOnly selected MgsGroundZeroes.exe and oculus_openxr_64.json. All five installed optic files matched. Mock launch checked Steam ID 311340.",
+    "mission_passes_claimed": 0,
+    "physical_headset_checked": false
+  },
+  "readiness_review_2026_12_19": {
+    "scope": "Offline inventory before the hygiene build. No play session or change to earlier verdicts.",
+    "starting_development_dll_prefix": "587f4fb7de08",
+    "starting_source_sha256": "6ba1d43e14c932e309f98fbdbf801fa89d607e4639de734c3e447ec148b01154",
+    "published_dll_prefix": "b627c7cacc9a",
+    "next_action": "docs/RELEASE_PLAN.md"
+  },
+  "field_sortie_garment_2026_11_29": {
+    "sortie": "Northern Kabul free roam. Leather-jacket Snake holds the Geist P3 in his right hand. Two slung long guns and closed trousers are visible. The UI shows eight Support and seven occupied Item entries.",
+    "outfit": "sna3_main1_def",
+    "native_model_code": "84a0c8208601c0f4",
+    "owned_outfit_sha256": "812cfad77820995fa9d28893a12480414a5f5c92dc94e162f3ec6be23342eb83",
+    "layout": "Support and Items use two native cargo-pocket surfaces. Their internal subindex addresses and the added stowed-pistol mount are VR authoring.",
+    "simulator": {
+      "a82e85ad68de": {
+        "mode": "full-body head-and-hands IK, crouched Afghanistan",
+        "fixed_native_handoffs": [
+          "hip primary",
+          "back primary",
+          "Geist P3",
+          "binoculars",
+          "left iDroid"
+        ],
+        "partial_pistol_draw_metres": 0.0441,
+        "stowed_pistol_visibility": "failed in both eyes, collar overlaps grip",
+        "support_draws_seen_in_both_eyes": 8,
+        "support_return_target_misses": [
+          4,
+          5,
+          6,
+          7
+        ],
+        "item_draws_and_returns_seen_in_both_eyes": 7
+      },
+      "af2d80aa8bb3": {
+        "sha256": "af2d80aa8bb302161df34da35f3c2480c1e570b443db0b57c2f711812999d1c1",
+        "scene": "Afghanistan on foot, crouched, native leather jacket and matching sortie inventory",
+        "full_body_mode": 2,
+        "leg_scale": [
+          1,
+          1
+        ],
+        "straight_down_stowed_grip_visible": [
+          "left",
+          "right"
+        ],
+        "steep_hip_view": "The jacket sleeve can cross the left-eye line of sight.",
+        "fixed_draws_in_both_eyes": [
+          "hip primary",
+          "back primary",
+          "Geist P3",
+          "binoculars",
+          "left iDroid"
+        ],
+        "sidearm_partial_draw_metres": 0.04794,
+        "sidearm_native_ready_and_restow": true,
+        "support_draw_turn_return": 8,
+        "item_draw_turn_return": 7,
+        "both_compositor_eyes_reviewed": true,
+        "checked_groups": 63,
+        "packaged_installer_checks": true,
+        "standing": {
+          "partial_draw_metres": 0.04611,
+          "native_ready_and_restow": true,
+          "visual_limit": "The jacket and shoulder can obscure the grip when looking straight down while standing. Leaning over the hip exposes more of the grip."
+        },
+        "native_support_indices": [
+          0,
+          1,
+          0
+        ],
+        "native_item_indices": [
+          0,
+          3,
+          0
+        ],
+        "night_vision_active_in_both_eyes": true,
+        "posture_and_native_selections_restored": true,
+        "raw_frames": "removed after review"
+      }
+    },
+    "physical_headset_verified": false
+  },
+  "field_pouch_draws_2026_11_29": {
+    "runtime": "MGSV Afghanistan free roam, Meta XR Simulator, personal arms-only settings",
+    "sortie_and_field": {
+      "weapons": [
+        871,
+        873,
+        875
+      ],
+      "support": [
+        374,
+        349,
+        378,
+        361,
+        395,
+        384,
+        354,
+        422
+      ],
+      "items": [
+        0,
+        485,
+        451,
+        492,
+        459,
+        460,
+        483,
+        484
+      ]
+    },
+    "first_field_candidate": {
+      "dll": "cd7c77bd75eaa3da618a08064f7cc09c0e8fb1c8582ec6fe9887404b44efc1a9",
+      "occupied_pocket_draws_and_returns": 15,
+      "left_and_right_draw_and_turn_images_reviewed": true,
+      "native_support_subindex_sequence": [
+        0,
+        1,
+        0
+      ],
+      "fixed_gear": {
+        "hip_and_back": "native resource and both eye images",
+        "sidearm": "native handoff unconfirmed",
+        "binocular": "physical ownership observed, grip capture declined",
+        "idroid": "left reach selected a nearby Item"
+      },
+      "visual_limit": "The glove occluded several small items."
+    },
+    "automated_groups_passed": 63,
+    "packaged_installer_checks_passed": true,
+    "presentation": {
+      "retail_models_in_this_loadout": 10,
+      "folded_cardboard_with_retail_texture": 2,
+      "scored_tablet_from_retail_icon": 3,
+      "compartment_placement": "VR-fitted open webbing. Sortie webbing obscures the interiors."
+    },
+    "physical_headset_reviewed": false,
+    "raw_capture_retention": "temporary by project policy",
+    "finger_pad_candidate": {
+      "sha256": "11ffc837dcbb3e109ac137ebe8423cd09edb9476d86412c6cf017d2329c459ce",
+      "pockets": {
+        "occupied": 15,
+        "contact_draw_turn_return": 15,
+        "both_eyes_reviewed": 15,
+        "palm_side_views": [
+          485,
+          451,
+          483,
+          484
+        ],
+        "support_native_subindices": [
+          0,
+          1,
+          0
+        ],
+        "item_native_subindices": [
+          0,
+          3,
+          0
+        ],
+        "nvg_filter_both_eyes": true
+      },
+      "fixed_gear": {
+        "hip": 871,
+        "back": 873,
+        "sidearm": 875,
+        "left_idroid": "Map and handset reached the left hand. The frontal view showed the projected map in both eyes.",
+        "chest_binocular": "Unconfirmed on two pulls."
+      },
+      "full_body_check": "Setting reached the live rig. Simulator published no valid fitted pelvis. Original preference restored."
+    },
+    "limits": [
+      "The grade or medicine identity is supplied by the game. Multiple entries share a visible carry form.",
+      "Continuous frames of every draw, full-body tracking, physical reach and haptics remain unverified."
+    ],
+    "installed_game_dll_matches_development": true,
+    "owned_asset_hashes_verified": 31,
+    "accessory_candidate": {
+      "occupied_slots_matched": 15,
+      "contact": 15,
+      "part_way_out_of_pouch": 15,
+      "draw": 15,
+      "wrist_turn": 15,
+      "palm_side_small_items": 4,
+      "returned_to_source": 15,
+      "compositor_eye_images_in_complete_pocket_case": 132,
+      "both_eyes_reviewed": true,
+      "native_support_subindices": [
+        0,
+        1,
+        0
+      ],
+      "native_item_subindices": [
+        0,
+        3,
+        0
+      ],
+      "night_vision_visible_in_both_eyes": true,
+      "fixed_weapons_confirmed_in_hand": [
+        871,
+        873,
+        875
+      ],
+      "sidearm": "Two sequences missed the sidearm after the back primary. A separately verified fresh reach drew native sidearm 875 in both eyes.",
+      "binocular": "Chest contact and pull transferred to the tracked optic. Both eyes reviewed.",
+      "idroid": "Left-hand pull opened the native projected map. Both eyes reviewed. Test closed the terminal.",
+      "sha256": "4b1f8960a62e040901a6b1790c1e618a244cd145410c4cc108bb4b777cd277ca"
+    },
+    "installed_candidate_sha256": "a427f72633d4e459c75b6d5cdf1c7e82c4d62afd2e8c5bb307b42ab953f2255c",
+    "installed_candidate_field": {
+      "back_to_sidearm_repeat": "Passed again on return to the original sidearm after native Support selection.",
+      "task_run_scratch_removed": true,
+      "native_support_subindices": [
+        0,
+        1,
+        0
+      ],
+      "fixed_gear_in_one_sequence": [
+        "hip primary 871",
+        "back primary 873",
+        "sidearm 875",
+        "chest binocular",
+        "left iDroid"
+      ],
+      "fixed_gear_two_eyes_reviewed": true,
+      "sidearm_contact": "Saved holster contact with verified physical pull. The native sidearm instance was hidden while holstered in this outfit sample.",
+      "pocket_contact_and_draw_phases": {
+        "mounted": 1,
+        "contact": 15,
+        "lift": 15,
+        "draw": 15,
+        "turn": 15,
+        "reverse": 4,
+        "returned": 1
+      },
+      "compositor_eye_images_in_pocket_case": 132,
+      "occupied_slots_matched_and_returned": 15,
+      "both_eyes_reviewed_for_all_15": true,
+      "native_item_subindices": [
+        0,
+        3,
+        0
+      ],
+      "night_vision_visible_in_both_eyes": true
+    }
+  },
+  "field_body_gear_2026_11_29": {
+    "development_dll_sha256": "807efa891a61bcd3b774a3745dbce1c8dc9d24d24586c209e56449f3bb86f1ad",
+    "installed_hash_matched": true,
+    "automated_groups_passed": 63,
+    "packaged_installer_checks_passed": true,
+    "effective_settings": {
+      "body_draw": 1,
+      "full_body": 0,
+      "handheld_menus": 1,
+      "hand_throw": 0
+    },
+    "regressions": [
+      "native receiver contact and handoff",
+      "palm-relative receiver motion",
+      "pull relative to a moving device mount",
+      "held grip across tracking interruption"
+    ],
+    "historical_field_snapshot_review": "Two positioned custom receivers, one hidden sidearm receiver, SKL_620_ITEM_SIM and zero active item-service records in that sample.",
+    "candidate_gameplay_reviewed": false,
+    "physical_headset_reviewed": false,
+    "open": [
+      "matched sortie preview and field placement",
+      "continuous draws and stows in both eyes",
+      "non-custom firearm contact",
+      "individual Support and Item presentations and animations"
+    ]
+  },
+  "cassette_aisle_checkpoint": {
+    "development_dll_prefix": "89e11a7521cd",
+    "runtime": "Meta XR Simulator",
+    "printed_sony_readable_in_hand": true,
+    "left_aisle_pickup": true,
+    "left_aisle_seated_in_deck": false,
+    "closest_sampled_alignment_error_m": 0.0534,
+    "left_take": "private/showcase/field-dispatch/current/aisle-segment-0000.mp4",
+    "corrected_print_take": "private/showcase/field-dispatch/current/sony-segment-0000.mp4"
+  },
+  "field_draw_and_release": {
+    "development_dll_prefix": "575b896f54be",
+    "runtime": "Meta XR Simulator",
+    "mission": 30010,
+    "active_slots_after_draw": [
+      1,
+      2,
+      0,
+      3
+    ],
+    "firearm_inventory_throughout": [
+      871,
+      873,
+      875
+    ],
+    "support_index_on_draw": 0,
+    "items_tested": [
+      {
+        "equipment": 374,
+        "name": "Stun Grenade G02",
+        "ordinary_launches": 1,
+        "grip_release_launches": 1,
+        "stock_before": 12,
+        "stock_after_ordinary": 11,
+        "stock_after_swing": 10
+      },
+      {
+        "equipment": 349,
+        "name": "Empty Magazine",
+        "ordinary_launches": 1,
+        "grip_release_launches": 1,
+        "stock_throughout": 16383
+      }
+    ],
+    "launch_caller": "1087b28",
+    "swing_origin_xyz": [
+      92.6242,
+      313.895,
+      242.548
+    ],
+    "swing_velocity_xyz_m_per_s": [
+      -1.29555,
+      0.746268,
+      -0.354905
+    ],
+    "landing_positions_observed": false,
+    "guard_reactions_observed": false,
+    "physical_headset_checked": false
+  },
+  "afghanistan_glove_rifle_swap": {
+    "development_dll_prefix": "aa670674f687",
+    "runtime": "Meta XR Simulator",
+    "mission": 30010,
+    "equipment_id": 27,
+    "range_m": 4.016,
+    "inventory_before": [
+      871,
+      873,
+      875
+    ],
+    "inventory_after": [
+      27,
+      873,
+      875
+    ],
+    "displaced_hip_rifle_in_world": 871,
+    "aimed_with_new_rifle": false,
+    "after_predicate": "Firearm aim read failed with Support selected after the verified inventory swap.",
+    "raw_capture_retention": "temporary",
+    "hand_release_attempt": {
+      "support_item": 374,
+      "hand_directed_launches_observed": 0
+    },
+    "physical_headset_checked": false
+  },
+  "field_release_handshake_replay": {
+    "development_dll_prefix": "95ca0f1e21b1",
+    "mission": 30010,
+    "runtime": "Meta XR Simulator",
+    "before_eyes_reviewed": true,
+    "native_throwable_support_identity": 332928684916736,
+    "first_post_release_trigger_sample_ms": 42,
+    "sampled_post_release_triggers": [
+      0,
+      0
+    ],
+    "observed_hand_directed_launches": 0,
+    "landing_or_guard_reaction_observed": false,
+    "dropped_weapon_swap_checked": false,
+    "physical_headset_checked": false
+  },
+  "field_glove_2026_11_21": {
+    "development_dll_prefix": "5f976a1605a1",
+    "runtime": "Meta XR Simulator",
+    "mission": 30010,
+    "native_type": 100,
+    "plant": "Golden Crescent",
+    "observations": [
+      {
+        "uid": 2212974,
+        "range_m": 7.9,
+        "repop_after": 255,
+        "fixture_error": "The private FOX2 reader associated the next plant with this position using the wrong vector stride."
+      },
+      {
+        "uid": 11433973,
+        "range_m": 9.39,
+        "repop_before": 0,
+        "repop_after": 255,
+        "requested_uid_matched": true,
+        "both_eyes_reviewed": true
+      }
+    ],
+    "physical_throw": {
+      "eligible_support_draw_observed": true,
+      "hand_launches_observed": 0,
+      "attempts": 2
+    },
+    "physical_headset_checked": false
+  },
+  "sloped_west_side_entry_2026_11_21": {
+    "development_dll": "2a3a528ace7b22f5b5152bcd2a08b7aa70cffe905e188104b7fe91bf92e0a9c8",
+    "runtime": "Meta XR Simulator",
+    "machine_gun": {
+      "entry_gun_and_view_degrees": [
+        101.394,
+        27.965
+      ],
+      "settled_gun_and_view_degrees": [
+        115.2085,
+        115.2076
+      ],
+      "headset_held_still": true,
+      "mounted_eyes_reviewed": true,
+      "physical_handle_case_completed": true
+    },
+    "mortar": {
+      "fixture": "slopedWest_mortar002",
+      "resolved_id": 41478,
+      "type": 81,
+      "player_before_interaction": [
+        89.249,
+        334.033,
+        99.102
+      ],
+      "outcome": "The native interaction did not mount Snake. No trigger was sent."
+    },
+    "rocket": {
+      "variant": "Stun Rocket Arm",
+      "ready_socket_to_first_observed_travel_degrees": 6.54,
+      "camera_to_travel_after_settling_degrees": 0.12,
+      "trigger_frame_sampled": false,
+      "returned": true,
+      "both_eyes_reviewed": true,
+      "impact_observed": false
+    },
+    "hand_throw": "The original case already matched the release predicate at entry and dispatched no input.",
+    "physical_headset_checked": false
+  },
+  "physical_throw_and_recenter_2026_11_21": {
+    "development_dll": "7cc351de1a83ff52548e14d73e9427946f3a2837d6f5333a2cca91d9219924df",
+    "regression": [
+      "20 cm reach during a reported OpenXR LOCAL rebase",
+      "pouch draw, measured release, native trigger scheduling, slow-release cancellation and changed tracking or item ownership"
+    ],
+    "automated_groups_passed": 63,
+    "installer_checked": true,
+    "field_item_effects_verified": [],
+    "physical_headset_checked": false
+  },
+  "sloped_west_candidate_verification_2026_11_21": {
+    "dll_prefix": "8e4fdc46e343",
+    "runtime": "Meta XR Simulator",
+    "field_sortie": "ACC left iDroid, mission preparation, Afghanistan free-roam and helicopter disembark completed",
+    "cover": {
+      "automatic": true,
+      "posture": "crouched",
+      "entry_stick": "left",
+      "slide_stick": "forward",
+      "slide_horizontal_metres": 0.374,
+      "slide_samples_with_native_behind": 22,
+      "total_slide_samples": 22,
+      "release_stick": "right",
+      "first_release_sample_behind": false,
+      "both_eyes_reviewed_at": [
+        "entry",
+        "slide",
+        "exit"
+      ]
+    },
+    "gun": {
+      "fixture": "slopedWest_gun001",
+      "crouched_action_before_during_after": [
+        3,
+        71,
+        3
+      ],
+      "mounted_control_mode": 4,
+      "yaw_response_degrees_right_left": [
+        11.434,
+        11.443
+      ],
+      "pitch_response_degrees_right_left": [
+        11.444,
+        11.41
+      ],
+      "request_degrees": 12,
+      "viewer_yaw_span_degrees": 0,
+      "life": 7801,
+      "trigger": "Mounted gun visible in both eyes, muzzle flash visible in left capture",
+      "side_entry": "Camera acquired before native turn into firing position had finished"
+    },
+    "rocket": {
+      "variant": "Stun Rocket Arm",
+      "early_neutral_socket_to_travel_degrees": [
+        49.44,
+        50.12,
+        53.43,
+        55.84
+      ],
+      "launch_trigger_socket_available": false,
+      "native_return_observed": true,
+      "impact_verified": false
+    },
+    "flight": {
+      "render_size_per_eye": [
+        2368,
+        2576
+      ],
+      "full_windows": 18,
+      "median_fresh_pairs_per_second": 88.36,
+      "min_fresh_pairs_per_second": 76.2,
+      "repeats": 223,
+      "empty_submissions": 0,
+      "median_gpu_scene_ms": 6.73
+    },
+    "physical_headset_checked": false
+  },
+  "sloped_west_field_2026_11_21": {
+    "dll_prefix": "871ad607d6e2",
+    "runtime": "Meta XR Simulator",
+    "followup_candidate_sha256": "8e4fdc46e343b0d644f0a3384d53391fa30c5e470772859b32150e881fb5b143",
+    "sortie": {
+      "mission_from": 40010,
+      "mission_to": 30010,
+      "location": 10,
+      "sequence": "Seq_Game_FreePlay",
+      "passed_steps": [
+        "left iDroid open",
+        "FOB help dismissed",
+        "free-roam landing zone selected",
+        "sortie confirmed",
+        "field loading acknowledged",
+        "helicopter disembark"
+      ],
+      "both_eyes_reviewed_at": [
+        "mission preparation",
+        "flight",
+        "landing"
+      ]
+    },
+    "wall_approach": {
+      "goal": [
+        151.884,
+        329.196,
+        51.683
+      ],
+      "final": [
+        167.315,
+        328.802,
+        55.0
+      ],
+      "distance_metres": 15.79,
+      "life": 7801,
+      "behind": false,
+      "outcome": "90-second navigation deadline"
+    },
+    "wall_contact": {
+      "automatic_cover_enabled": true,
+      "posture": "crouched",
+      "arrival": [
+        152.412,
+        329.174,
+        51.977
+      ],
+      "entry": {
+        "stick": "left",
+        "position": [
+          152.038,
+          329.193,
+          52.054
+        ],
+        "behind_before": false,
+        "behind_after": true
+      },
+      "exit": {
+        "stick": "right",
+        "position_at_first_clear": [
+          152.045,
+          329.194,
+          52.079
+        ],
+        "behind_before": true,
+        "behind_after": false
+      },
+      "both_eyes_reviewed": true,
+      "lateral_slide": "Ordinary on-foot traversal guard rejected the native cover state before movement was sent."
+    },
+    "gun_approach": {
+      "key": "slopedWest_gun001",
+      "type": 82,
+      "previous_registry_id": 41984,
+      "observed_registry_id": 41991,
+      "broken": false,
+      "final": [
+        121.401,
+        331.281,
+        64.616
+      ],
+      "distance_metres": 8.64,
+      "life": 7801,
+      "not_alert": true,
+      "outcome": "45-second navigation deadline before mount input"
+    },
+    "gun_interaction": {
+      "key": "slopedWest_gun001",
+      "before": [
+        120.745,
+        332.168,
+        72.217
+      ],
+      "after": [
+        119.777,
+        332.164,
+        73.579
+      ],
+      "ordinary_action_before": true,
+      "ordinary_action_after": false,
+      "posture_after": "crouched",
+      "vehicle_id": 65535,
+      "ridden_id": 65535,
+      "samples": 54,
+      "travel_mode_in_all_samples": 1,
+      "mounted_weapon_tracked_in_any_sample": false,
+      "both_eyes_reviewed": true,
+      "fire_or_dismount_accepted": false,
+      "followup": "Allow a crouched operator with native action 0x46 or 0x47 through the stationary controls posture check. The raw action ID was unavailable in this run."
+    },
+    "physical_headset_checked": false
+  },
+  "coco_title_handoff_2026_11_21": {
+    "runtime": "Meta XR Simulator",
+    "render_size": [
+      2960,
+      3220
+    ],
+    "preview_size": [
+      1280,
+      720
+    ],
+    "before": {
+      "dll_prefix": "caa53c2405c4",
+      "empty_submissions_while_rig_late": 57,
+      "concurrent_vr_workload_possible": true
+    },
+    "pending_menu_fix": {
+      "dll_prefix": "6a0554a72e05",
+      "frames_in_complete_windows": 5799,
+      "empty_submissions_in_complete_windows": 1,
+      "empty_reason": "Native title closed, current pose mismatch only, rig age 95 ms",
+      "observed_acc_arrival": true,
+      "arrival_both_eyes_reviewed": true,
+      "profile_restored": true
+    },
+    "title_close_fix": {
+      "dll_sha256": "871ad607d6e2f520e9142187b847a5674bfbdda9f041fb634d78f75d6b02c985",
+      "ctest_groups_passed": 63,
+      "installer_checked": true,
+      "complete_windows": 13,
+      "frames_in_complete_windows": 5840,
+      "no_render_requested": 1,
+      "tracking_lost_frames": 0,
+      "renderable_empty_submissions": 0,
+      "observed_acc_arrival": true,
+      "both_eyes_reviewed_at": [
+        "press_start",
+        "continue_hover",
+        "acc_arrival"
+      ],
+      "profile_restored": true
+    },
+    "physical_headset_checked": false
+  },
+  "coco_remote_camera_followup_2026_11_21": {
+    "candidate_sha256": "6faeb8d8db6c7cf17e1f2817c4430d402853b2f65b169350bba347f06f60f82b",
+    "automated": {
+      "ctest_groups_passed": 62,
+      "installer_checks_passed": true
+    },
+    "rocket": "Native Stun Rocket Arm guided for 6.2 s, with hand response +20.0 degrees elevation and +33.6 degrees yaw, followed by native return. Wrist feed and visible exhaust at its lower corner reviewed in both eyes. Initial aim and full camera symptom set remain open.",
+    "crawl": "Both final eyes show hands, forearms and ground shadows in the native crouch, prone, crouch and stand roundtrip. Full Body off. The unknown-posture guard is covered by the contract test with tracking and Full Body requested.",
+    "recon": "On 7e9729b4376a from (44.37, 330.88, 150.31), watchtower actor 1166 acquired and explicitly marked. Actors 1167 and 1214 did not acquire from that position. Both final eyes reviewed. The explicit solid-wall negative remains open.",
+    "mortar": "The alternate route toward mortar 001 stopped at its initial detection check from the recon observation point, with full health and no mount input.",
+    "flight_source_size_comparison": {
+      "runtime": "Meta XR Simulator at 90 Hz",
+      "route": "Same native Afghanistan free-roam sortie, about 97 seconds each, including normal disembark",
+      "source_sizes_per_eye": [
+        [
+          2368,
+          2576
+        ],
+        [
+          2960,
+          3220
+        ]
+      ],
+      "settled_windows": [
+        18,
+        17
+      ],
+      "median_fresh_stereo_pairs_per_second": [
+        89.68,
+        72.2
+      ],
+      "median_window_gpu_scene_mean_ms": [
+        6.62,
+        11.79
+      ],
+      "repeat_counts": [
+        36,
+        1306
+      ],
+      "empty_submissions": [
+        0,
+        0
+      ],
+      "desktop_preview": [
+        1280,
+        720
+      ],
+      "original_source_profile_restored_exactly": true
+    }
+  },
+  "coco_checked_field_candidate_2026_11_20": {
+    "candidate_sha256": "7e9729b4376aa8345d5d5aac80df48f1fecfcc5ec6ed11f5862d8c8a34b8a051",
+    "automated": {
+      "ctest_groups_passed": 62,
+      "installer_checks_passed": true
+    },
+    "flat_release": {
+      "previous_candidate_sha256": "879ece154ca973735fa7230bb4ddf36a361a8c5cf66bd3d7e8367aec9eda259c",
+      "pulse_seconds": 0.1,
+      "metres_after_first_neutral_max_previous": {
+        "crouch_forward": 0.47,
+        "crouch_right": 0.356,
+        "stand_forward": 0.308
+      },
+      "metres_after_first_neutral_max_checked": {
+        "crouch_forward": 0.006,
+        "crouch_right": 0.017,
+        "stand_forward": 0.039
+      },
+      "native_hook_limited_step_observed": true,
+      "native_stance_roundtrip_observed": true,
+      "prone_hands_and_forearms_both_eyes": true,
+      "prone_shadow_observed": "Partial ground silhouette in both sampled eyes. Full Body off."
+    },
+    "steep_ridge": {
+      "start_xyz": [
+        33.59633,
+        329.2963,
+        255.57423
+      ],
+      "end_xyz": [
+        33.18872,
+        329.5975,
+        255.71094
+      ],
+      "average_ascent_degrees": 35,
+      "max_horizontal_metres_after_neutral": 0.045,
+      "fixed_head_rendered_yaw_span_degrees": 0.02,
+      "both_final_eyes_reviewed": true
+    },
+    "sniper_support": "On 879ece154ca9, three successful static support acquisitions in crouch and three in prone with the firing hand 12 cm farther forward. Both final eyes reviewed for one held acquisition in each stance. The rig code is shared by the corrected candidate.",
+    "recon": "The new person-ray implementation was active. Three outpost actors were sampled from the landing zone with no automatic acquisition. The native handheld zoom changed 2x to 4x and the optic stowed. A visible control and a blocked explicit mark remain open.",
+    "rocket": "Stun Rocket Arm 518. Native guided flight sampled for 6.33 s and returned. Left-hand steering produced 19.7 degrees elevation and 29.6 degrees yaw changes. Both sampled eyes showed the wrist display and sleeve with exhaust crowding the visible feed. Initial trajectory and impact alignment remain open.",
+    "flight_cadence": "96.7 s native transit. Eighteen complete five-second windows at 86.86 to 89.96 fresh pairs/s, zero to sixteen repeats per window and no empty submissions. Simulator only.",
+    "mortar_approach": "Detected at (42.68, 331.30, 125.88) with full health. The guarded route stopped and released inputs before mount.",
+    "scope": "Flat walk and stance transitions, one natural ridge, static sniper reach, limited binocular and Rocket Arm checks. The full report list remains in FIELD_FIXES.md."
+  },
+  "coco_native_release_followup_2026_11_20": {
+    "candidate_sha256": "e920ed9db8c72bb4c58df5e0b7521e814e997ca0687b6e62f690126572dae6c7",
+    "location": "Phantom Pain Afghanistan free roam",
+    "release": {
+      "native_direct_axes_zero": true,
+      "native_processed_axes_zero": true,
+      "downhill_horizontal_metres_after_first_neutral_position": 0.38,
+      "uphill_reverse_horizontal_metres_after_first_neutral_position": 0.38,
+      "scope": "Standing samples on this candidate. Earlier baseline crouch travelled 0.58 m after neutral."
+    },
+    "steep_ground": {
+      "shoulder_east_and_west_observed": true,
+      "ridge_start_xyz": [
+        33.53,
+        329.31,
+        255.92
+      ],
+      "ridge_end_xyz": [
+        32.41,
+        330.08,
+        256.29
+      ],
+      "ridge_final_eyes_reviewed": true,
+      "reverse_pulse": "At the second ridge, native body yaw changed from +20 to -74 degrees between neutral samples 62 ms apart. Rendered yaw stayed near -74 degrees, matching the commanded uphill direction."
+    },
+    "remaining": [
+      "native stopping repair",
+      "large uncommanded lateral step",
+      "unsolicited steep-rock turn",
+      "remaining Coco reports in FIELD_FIXES.md"
+    ],
+    "session_cleanup": "Final observation timed out after the debugger probe. Owned game and simulator closed, runtime lease restored, Steam retained."
+  },
+  "coco_movement_2026_11_20": {
+    "candidate_sha256": "e920ed9db8c72bb4c58df5e0b7521e814e997ca0687b6e62f690126572dae6c7",
+    "ctest_groups_passed": 62,
+    "baseline_sha256": "fa22e70d24463510f9bf3ccd8de5505d8b38a17f595519c8ef5555a2708d9f04",
+    "location": "Phantom Pain Afghanistan free roam, landing zone near native (93.63, 314.17, 243.02)",
+    "reproduced": "100 ms 45% forward crouch pulse travelled about 0.75 m. About 0.58 m followed the first neutral position. XInput index 0 repeatedly delivered neutral axes during this motion.",
+    "analog_probe": "31% did not produce meaningful progress. 35% moved 0.19 m in one trial and failed the settle deadline in another.",
+    "candidate_change": "Soften ordinary on-foot VR crouch stick response near the lowest working input; preserve bearing, neutral packet and native high-input gait.",
+    "rock_sample": "Crossed a low rock and reversed. Native root rose 0.30 m and fell 0.39 m in the selected segments. Rendered heading remained steady while the actor faced the reverse input.",
+    "adjacent": "Both eyes of native prone arms-only and held crouched/prone sniper support reviewed; one simulator transit at 87.55 to 89.66 new pairs per second across 17 five-second windows.",
+    "open": [
+      "candidate handling and stopping distance",
+      "reported large lateral step",
+      "reported steep-rock turn",
+      "prone forward support reach",
+      "physical headset",
+      "remaining Coco cases listed in FIELD_FIXES.md"
+    ]
+  },
+  "phantom_pain_iobt_2026_11_20": {
+    "status": "implementation_hardware_review_open",
+    "candidate_sha256": "fa22e70d24463510f9bf3ccd8de5505d8b38a17f595519c8ef5555a2708d9f04",
+    "scope": "The Phantom Pain first-person rig, with arms-only on native prone and retained native shadow",
+    "open": [
+      "physical high-fidelity joint delivery",
+      "fixed-grip elbow and shoulder motion",
+      "both-eye crawl transitions and full shadow",
+      "tracking loss and recovery",
+      "rifle support grip and left iDroid contact"
+    ]
+  },
+  "cabin_gravity_gloves_2026_11_18": {
+    "status": "checked_development_installed_live_and_headset_review_open",
+    "candidate_sha256": "6fe805ac6e208cdd18eb8428cadacc3bbc7da3d5e5e695c059711728e68f41eb",
+    "automated": {
+      "ctest_groups_passed": 62,
+      "installer_checks_passed": true
+    },
+    "contexts": [
+      "native title cabin",
+      "ACC"
+    ],
+    "pull_targets": [
+      "loose cassette",
+      "camera",
+      "marker",
+      "loose note",
+      "loose print"
+    ],
+    "rat_pickup": "Native palm scoop with optional fresh close squeeze and native floor release",
+    "simulator_observation": {
+      "scope": "One right-hand title cabin cassette pull, catch, lift and release",
+      "source": "Meta XR Simulator right composited eye",
+      "source_frames": 22,
+      "capture_fps": 3.8,
+      "delivery": "mgs5vr-cabin-gravity-gloves.mp4",
+      "limit": "The sleeve partly obscures catch contact. The clip shows rats on the floor."
+    },
+    "open": [
+      "both-eye motion",
+      "headset ergonomics",
+      "full cabin collision and fixture coverage"
+    ]
+  },
   "persistent_resume_2026_11_11": {
     "status": "private_field_and_prologue_section_process_restart_proofs_user_feature_open",
     "requirement": "Resume after closing/restarting, with direct return to a gameplay test situation",
@@ -178,379 +2440,379 @@
     "release_ready": false
   },
   "cockpit_adversarial_2026_11_09": {
-  "status": "checked_deployed_scoped_rat_contact_observed_fullgame_gaps_open",
-  "baseline_candidate": "8960a4e5375162e4061cff54c1b97402228f987c078794e0637128c54ccbdc5b",
-  "retained_baseline_runs": [
-    "20261109T144055925833Z",
-    "20261109T144520674811Z",
-    "20261109T144620796441Z",
-    "20261109T144802521797Z",
-    "20261109T144956106357Z"
-  ],
-  "reproduced": [
-    "Untouched cassette quaternion roundtrip creates spontaneous angular and bounce energy",
-    "Collision-corrected tape position creates false hand velocity",
-    "Sparse hand samples and tracking loss create stale or exaggerated prop throws",
-    "Tracking loss near board pins held paper",
-    "Failed board persistence does not retry unchanged revision",
-    "Failed photo decode permanently caches unavailable pixels",
-    "Live native D-Dog main3 resource falls outside existing camera fade admission; model alpha0.01",
-    "Afghanistan40010 lacks named native rat objects while custom dataset exists only in40050",
-    "New native rat dataset causes cold-load crash; same DLL boots after dataset/routes removed",
-    "D-Dog native physical-response counter increments but native camera-nearness query hides model at close petting distance"
-  ],
-  "review": "artifacts/cockpit-audit-20261109/adversarial-audit.md",
-  "iterations": "artifacts/cockpit-audit-20261109/review-iterations.json",
-  "scope": "Four reviewers,15 distinct review criteria/iterations; finalACC native rat1 pickup/lift/lower and cleanup observed. Exact earlier-candidate outcomes retained. No15successfulplaythrough/fullgame/headset claim.",
-  "open": [
-    "Ordinary field rats at a known naturally enabled habitat; user globalabsence report unresolved",
-    "Physicalheadset and all-hands/scenes/outfits animal coverage",
-    "Actual optic/laser/muzzle/hit alignment across applicable weapon families",
-    "Eligible cover contact",
-    "Visually framed mounted grip/attachment and physicalfeel across stations",
-    "Left-marker intendedboardstroke procedure, oldgrayboarditems, remainingstudio/gallery/persistence",
-    "Conspicuous sleeve caps and remaining rig visual acceptance",
-    "Complete shared TPP/GZ/fullcapability showcase"
-  ],
-  "cleanup": "Exactoriginal settings/9studio hashes and all HMD/controller poses reverified; buttonsaxes0; final nativeheld0selected0 bothratsmoving. Ownedgame/operator stopped; Steam/unrelatedsessions retained. Completed studio backup transaction removed per studio-transaction-cleanup.json. Bothbuildslotsverified,zeroobsoletebuilds. Final contact recordingfailure remains explicit.",
-  "candidate": "d4a9fbaeb657fd61f76c591959ef831d54485cae1a87722bf9983e5e6e649a15",
-  "checks": {
-    "ctest_groups": 62,
-    "ctest": "passed",
-    "packaged_installer": "passed",
-    "build_log": "artifacts/cockpit-audit-native-boundary-build.log",
-    "scope": "Finald4a9 checked/deployed; simulator cases do not certify physicalheadset/fullgame"
-  },
-  "candidate_outcomes": {
-    "rat_cold_load": {
-      "status": "failed",
-      "run": "20261109T151003949222Z",
-      "evidence": "artifacts/cockpit-audit-20261109/candidate-cold-load-crash.log",
-      "same_dll_without_dataset": "20261109T151430691090Z",
-      "isolation": "Title boot succeeds after removing only recognized dataset/routes; not rat acceptance",
-      "next": "Correct native metadata/importer and cold-test next combined candidate",
-      "candidate_sha256": "fbf75f8463553c5dab20dc05b8af9e1dcdf89e11095840afc0ee77a8a2c743fc"
-    },
-    "tape_idle": {
-      "status": "scoped_observed_pass",
-      "run": "20261109T151720323386Z",
-      "evidence": "artifacts/cockpit-audit-20261109/independent-idle-review.json",
-      "scope": "Six untouched tapes unchanged at published precision over 50 observations/18.172s; both final eyes reviewed",
-      "candidate_sha256": "fbf75f8463553c5dab20dc05b8af9e1dcdf89e11095840afc0ee77a8a2c743fc"
-    },
-    "workbench": {
-      "status": "scoped_observed_pass_with_visual_limits",
-      "run": "20261109T151923022778Z",
-      "evidence": "artifacts/cockpit-audit-20261109/independent-workbench-review.json",
-      "scope": "Cassette pickup/drop/recover/seat/eject; each-hand camera shutter/print; new photo board attachment",
-      "limits": [
-        "Large sleeve caps",
-        "Older gray board items",
-        "No note/drawing/gallery-navigation/persistence or all-interruption acceptance"
-      ],
-      "final_png_provenance": "artifacts/cockpit-audit-20261109/workbench-png-provenance.json",
-      "candidate_sha256": "fbf75f8463553c5dab20dc05b8af9e1dcdf89e11095840afc0ee77a8a2c743fc"
-    },
-    "dog_before_idroid": {
-      "status": "scoped_observed_pass",
-      "run": "20261109T152349065702Z",
-      "evidence": "artifacts/cockpit-audit-20261109/independent-dog-presence-review.json",
-      "scope": "Adult main3 outfit visible in both final eyes before iDroid; native alpha1 versus baseline.01",
-      "candidate_sha256": "fbf75f8463553c5dab20dc05b8af9e1dcdf89e11095840afc0ee77a8a2c743fc"
-    },
-    "dog_close_pet": {
-      "status": "failed_visual_acceptance",
-      "run": "20261109T153000462393Z",
-      "native_response_counter": [
-        0,
-        1
-      ],
-      "scope": "Actual native physical response occurs but model disappears in both final eyes at close approach",
-      "evidence": "artifacts/cockpit-audit-20261109/independent-pet-failure-review.json",
-      "diagnosis": "Native third-person near-camera query inner1m/outer1.5m; alpha.01 at contact",
-      "diagnostic_evidence": "artifacts/cockpit-audit-20261109/dog-near-fade-findings.json",
-      "next": "Gated near-camera-query suppression including interactive title pending next combined candidate",
-      "candidate_sha256": "fbf75f8463553c5dab20dc05b8af9e1dcdf89e11095840afc0ee77a8a2c743fc"
-    },
-    "dog_close_visibility_3efd": {
-      "candidate_sha256": "3efd92235ed304a613d55395769241b32cf8b06e34ae80d52b571fae091e2799",
-      "run": "20261109T155256009317Z",
-      "status": "scoped_close_visibility_pass_pet_response_unproved",
-      "native_response_counter": [
-        0,
-        0
-      ],
-      "evidence": "artifacts/cockpit-audit-20261109/independent-closefix-pet-review.json"
-    },
-    "dog_reachable_pet_e994": {
-      "candidate_sha256": "e9940f282a27e2c40fff9deae53f311e4647e9f128a79b57579fccff17b908de",
-      "run": "20261109T160112581139Z",
-      "status": "scoped_visible_native_physical_response_observed",
-      "native_response_counter": [
-        0,
-        1
-      ],
-      "native_response_during_hand_only_stroke": true,
-      "both_final_eyes_reviewed": true,
-      "scope": "One right-hand ACC adult-main3 interaction after staged25cm/33cm approach; no limb-length route mutation, no physical-headset/all-outfit acceptance",
-      "evidence": "artifacts/cockpit-audit-20261109/independent-reachable-pet-review.json"
-    },
-    "rat_corrected_metadata_crash": {
-      "candidate_sha256": "3efd92235ed304a613d55395769241b32cf8b06e34ae80d52b571fae091e2799",
-      "run": "20261109T154440704636Z",
-      "status": "failed_cold_load",
-      "scope": "Metadata correction alone did not resolve native resource initialization failure"
-    },
-    "rat_order_only_boot": {
-      "candidate_sha256": "e9940f282a27e2c40fff9deae53f311e4647e9f128a79b57579fccff17b908de",
-      "status": "title_and_acc_boot_pass_native_realization_missing",
-      "runs": [
-        "20261109T160538671488Z",
-        "20261109T161019250477Z"
-      ],
-      "archive_verification": "artifacts/cockpit-audit-20261109/rat-order-only-independent-verification.json",
-      "scope": "Order-only changes preserve payloads/references and unrelated records; native models load but active logical mapping remains511 and visible rats absent",
-      "next": "Production ordering plus reviewed selector fallback pending combined build/deploy/live checks"
-    },
-    "departure_passenger_view": {
-      "candidate_sha256": "e9940f282a27e2c40fff9deae53f311e4647e9f128a79b57579fccff17b908de",
-      "run": "20261109T163421149224Z",
-      "status": "passenger_view_concern_orientation_vs_rendering_unresolved",
-      "evidence": "artifacts/cockpit-audit-20261109/independent-deployment-compositor-review.json",
-      "scope": "Actual right-eye compositor terrain view while direct native ridden helicopter persists beforeY; native camera remains near native anatomical eye. Large excursion not established. HMD turn and vehicle-model join required.",
-      "arrival_both_eyes_reviewed": true,
-      "capture_limit": "4.07/2.56fps, about50s gap, no continuous stereo/headset acceptance"
-    },
-    "mg_operator_approach": {
-      "candidate_sha256": "e9940f282a27e2c40fff9deae53f311e4647e9f128a79b57579fccff17b908de",
-      "run": "20261109T163811774084Z",
-      "status": "failed_operator_approach_before_mount",
-      "evidence": "artifacts/cockpit-audit-20261109/independent-mg-approach-review.json",
-      "distance_m": 0.23762389447138227,
-      "required_distance_below_m": 0.2,
-      "scope": "No mounted steering/fire or reversal diagnosis; seven approach pulses, life unchanged, input/menu cleanup verified"
-    },
-    "cover_contact_gap": {
-      "candidate_sha256": "e9940f282a27e2c40fff9deae53f311e4647e9f128a79b57579fccff17b908de",
-      "run": "20261109T164632272313Z",
-      "prerequisite_route": "20261109T164525146609Z",
-      "status": "cover_contact_not_established_no_pass_or_defect",
-      "native_behind": [
-        false,
-        false
-      ],
-      "evidence": "artifacts/cockpit-audit-20261109/independent-cover-gap-review.json",
-      "scope": "Both eyes reviewed, native eligible contact unproved; no cover pass/defect. Earlier sandboxCIM refusals are not game failures."
-    },
-    "rat_ACC_appearance_55c4": {
-      "candidate_sha256": "55c4f227ed36423023fbd5a4700d5ed522fe9ade910666970c26d2e47381948c",
-      "run": "20261109T165700989113Z",
-      "status": "scoped_native_rats_visible_no_interaction_pass",
-      "evidence": "artifacts/cockpit-audit-20261109/independent-ACC-rat-appearance-review.json",
-      "limits": "Floor contact admission blocked; title and global-field absence unresolved"
-    },
-    "continue_55c4": {
-      "candidate_sha256": "55c4f227ed36423023fbd5a4700d5ed522fe9ade910666970c26d2e47381948c",
-      "runs": [
-        "20261109T165342080447Z",
-        "20261109T165543072209Z"
-      ],
-      "status": "native_continue_ACC_arrival_observed",
-      "both_arrival_eyes_reviewed": true,
-      "controller_restoration_reported": true,
-      "limits": "Not continuous transition/headset acceptance"
-    },
-    "dog_adjacent_55c4": {
-      "candidate_sha256": "55c4f227ed36423023fbd5a4700d5ed522fe9ade910666970c26d2e47381948c",
-      "run": "20261109T165936797862Z",
-      "status": "close_visible_native_response_during_contact_dwell",
-      "counter_after": 1,
-      "counter_before": null,
-      "response_during_hand_only_stroke": false,
-      "both_final_eyes_reviewed": true,
-      "evidence": "artifacts/cockpit-audit-20261109/independent-rat-adjacent-pet-review.json"
-    },
-    "passenger_direction_55c4": {
-      "candidate_sha256": "55c4f227ed36423023fbd5a4700d5ed522fe9ade910666970c26d2e47381948c",
-      "run": "20261109T170123325433Z",
-      "status": "outward_door_view_explains_tested_route_no_excursion_reproduced",
-      "evidence": "artifacts/cockpit-audit-20261109/independent-passenger-direction-review.json",
-      "scope": "Both final eyes directional cabin/door/Quiet and threshold; nativepassenger7168/type14; camera-head~0.137m",
-      "capture_limit": "ActualRIGHT compositor175frames/45.079s/3.882fps; not stereo/headset acceptance",
-      "broader_user_report": "open"
-    },
-    "rifle_fixed_1x_e994": {
-      "candidate_sha256": "e9940f282a27e2c40fff9deae53f311e4647e9f128a79b57579fccff17b908de",
-      "run": "20261109T164715773307Z",
-      "status": "native_fixed1x_and_two_round_discharge_observed",
-      "scope": "HIPammo40to38; no magnifiedzoom/globalrender-model identity/alignment/hit claim",
-      "evidence": "private/showcase/cockpit-audit-edition-20261109/takes.json"
-    },
-    "workbench_aa389": {
-      "candidate_sha256": "aa3891bbc8fac1b939eacfffa7de066a7f283ab2aa41eada42e4c69171285eb1",
-      "run": "20261109T171732023594Z",
-      "status": "failed_intended_left_marker_board_stroke",
-      "partial_observed": [
-        "tape pickup/drop/recover/seat/eject",
-        "bothcamera prints",
-        "typedTAPE note andrightstroke",
-        "newboard attachment",
-        "title rat appearance"
-      ],
-      "evidence": "artifacts/cockpit-audit-20261109/independent-final-workbench-review.json",
-      "geometry": "minimum170.793mm tip-plane gap; overlappingold16 stroke2to3,new23 stays1; no deadinput diagnosis"
-    },
-    "rat_boundary_aa389": {
-      "candidate_sha256": "aa3891bbc8fac1b939eacfffa7de066a7f283ab2aa41eada42e4c69171285eb1",
-      "status": "reproduced_native_rat_stranded_by_sampled_horizontal_edge",
-      "evidence": "artifacts/cockpit-audit-20261109/rat-boundary-reproduction.md",
-      "excess_m": 0.002531,
-      "native_center_root_offset_m": 0.199951,
-      "resolution_candidate": "d4a9fbaeb657fd61f76c591959ef831d54485cae1a87722bf9983e5e6e649a15"
-    },
-    "mounted_physical_55c4": {
-      "candidate_sha256": "55c4f227ed36423023fbd5a4700d5ed522fe9ade910666970c26d2e47381948c",
-      "run": "20261109T171219209609Z",
-      "status": "correct_hand_direction_and_release_telemetry_oneMG_visualfeel_open",
-      "evidence": "artifacts/cockpit-audit-20261109/mounted-current-independent-review.json",
-      "scope": "Both spatial signs correct,regrabdelta0,releaseaxes/mask0,viewindependent; immediateinput with90percent nativeyaw682to732ms afterfinalRPC",
-      "limits": "Gun/contact croppedoutsideheldmovie; no both-eye grip/feel/allmount/fire pass"
-    },
-    "continue_d4a9": {
-      "candidate_sha256": "d4a9fbaeb657fd61f76c591959ef831d54485cae1a87722bf9983e5e6e649a15",
-      "run": "20261109T173324638047Z",
-      "status": "ACC_arrival_observed_both_final_eyes",
-      "evidence": "artifacts/cockpit-audit-20261109/independent-final-continue-review.json"
-    },
-    "rat_contact_procedure_failures_d4a9": {
-      "candidate_sha256": "d4a9fbaeb657fd61f76c591959ef831d54485cae1a87722bf9983e5e6e649a15",
-      "run": "20261109T173437019666Z",
-      "status": "failed_procedure_not_native_rat_defect",
-      "scope": "Already-satisfied crouch no dispatch; correctedcrouch pass;20cm packet missingrequiredorientation rejectedbeforedispatch; posesrestored",
-      "restoration_evidence": "artifacts/cockpit-audit-20261109/contact-restored-state.json"
-    },
-    "rat_contact_d4a9": {
-      "candidate_sha256": "d4a9fbaeb657fd61f76c591959ef831d54485cae1a87722bf9983e5e6e649a15",
-      "run": "20261109T174022319502Z",
-      "status": "scoped_native_right_ACC_rat1_pickup_lift_lower_and_withdrawal_observed",
-      "native_held_y": 1197.39,
-      "native_lifted_y": 1197.67,
-      "floor_y": 1197.3,
-      "held_after_withdrawal": 0,
-      "selected_after_withdrawal": 0,
-      "action_case_results": "all6observed_pass",
-      "aggregate_result": "FAILED_recording_segment0003",
-      "release_ready": false,
-      "recording_error": "recording/segment-0003.mp4 failed",
-      "evidence": "artifacts/cockpit-audit-20261109/independent-final-rat-contact-review.json",
-      "scope": "Wholeheldratbothfinaleyes;liftfeet/palmvisibleupperbodycropped;loweredemptyrightpalm/nativewalking;withdrawalpairpartlyoccluded",
-      "limits": "Finald4a9ACC only; titleappearanceaa389; no continuousvideo/fullgame/field/headset acceptance"
-    }
-  },
-  "fresh_showcase": {
-    "status": "partial_mixed_candidate_audit_edition",
-    "seconds": 115.1,
-    "path": "private/showcase/cockpit-audit-edition-20261109/MGS5VR-Cockpit-Field-Audit-Edition.mp4",
-    "sha256": "8faf52d55e25f55c79c92ef70214576e9cf2d85667abaf9da69a9624f701443d",
-    "provenance": "private/showcase/cockpit-audit-edition-20261109/edit-index.json",
-    "candidate_sha256s": [
-      "fbf75f8463553c5dab20dc05b8af9e1dcdf89e11095840afc0ee77a8a2c743fc",
-      "e9940f282a27e2c40fff9deae53f311e4647e9f128a79b57579fccff17b908de",
-      "55c4f227ed36423023fbd5a4700d5ed522fe9ade910666970c26d2e47381948c"
+    "status": "checked_deployed_scoped_rat_contact_observed_fullgame_gaps_open",
+    "baseline_candidate": "8960a4e5375162e4061cff54c1b97402228f987c078794e0637128c54ccbdc5b",
+    "retained_baseline_runs": [
+      "20261109T144055925833Z",
+      "20261109T144520674811Z",
+      "20261109T144620796441Z",
+      "20261109T144802521797Z",
+      "20261109T144956106357Z"
     ],
-    "continuous_video_source": "nativeRIGHTsource_eye_before_runtime_composition",
-    "checkpoint_source": "separate sequential final-compositor PNGs",
-    "audio": "originalnative retained; technicaldecode passed; listeningpending",
-    "output_review": "Reviewed all 10 encoded chapter midpoint frames, full-size pet/rat chapters and source motion/contact sheets; labels, aspect, action visibility and known caps retained. Not an every-frame or headset acceptance review.",
-    "scope": "10 scoped chapters; rats appearance only, fixed1x rifle without alignmentclaim; not whole-game or continuous single-candidate playthrough",
-    "old_cut_unchanged": true
-  },
-  "user_report_rat_absence": {
-    "reported_utc_date": "2026-11-09",
-    "scope": "Rats not visible anywhere, including normal field gameplay",
-    "user_suspects": "Regression",
-    "status": "user_reported_not_yet_reproduced_in_fresh_field_session",
-    "diagnosis": "Not established",
-    "separate_reproduced_failure": "The new authored cabin dataset cold-load crash is a distinct observed failure; repairing it does not establish resolution of gameplay-wide rat absence.",
-    "investigation": "Actor and cassette reviewers audit shared native resources/visibility path; runtime coordinator to observe a known native rat location in a bounded field check.",
-    "field_observation": "Fresh mission30010 sample registered5 definitions but enable nil/active model list empty; inspected stock free-roam source enables birds only. Not reproduction at an enabled rat habitat or global resolution."
-  },
-  "prior_candidate_checks": {
-    "fbf75f8463553c5dab20dc05b8af9e1dcdf89e11095840afc0ee77a8a2c743fc": {
+    "reproduced": [
+      "Untouched cassette quaternion roundtrip creates spontaneous angular and bounce energy",
+      "Collision-corrected tape position creates false hand velocity",
+      "Sparse hand samples and tracking loss create stale or exaggerated prop throws",
+      "Tracking loss near board pins held paper",
+      "Failed board persistence does not retry unchanged revision",
+      "Failed photo decode permanently caches unavailable pixels",
+      "Live native D-Dog main3 resource falls outside existing camera fade admission; model alpha0.01",
+      "Afghanistan40010 lacks named native rat objects while custom dataset exists only in40050",
+      "New native rat dataset causes cold-load crash; same DLL boots after dataset/routes removed",
+      "D-Dog native physical-response counter increments but native camera-nearness query hides model at close petting distance"
+    ],
+    "review": "artifacts/cockpit-audit-20261109/adversarial-audit.md",
+    "iterations": "artifacts/cockpit-audit-20261109/review-iterations.json",
+    "scope": "Four reviewers,15 distinct review criteria/iterations; finalACC native rat1 pickup/lift/lower and cleanup observed. Exact earlier-candidate outcomes retained. No15successfulplaythrough/fullgame/headset claim.",
+    "open": [
+      "Ordinary field rats at a known naturally enabled habitat; user globalabsence report unresolved",
+      "Physicalheadset and all-hands/scenes/outfits animal coverage",
+      "Actual optic/laser/muzzle/hit alignment across applicable weapon families",
+      "Eligible cover contact",
+      "Visually framed mounted grip/attachment and physicalfeel across stations",
+      "Left-marker intendedboardstroke procedure, oldgrayboarditems, remainingstudio/gallery/persistence",
+      "Conspicuous sleeve caps and remaining rig visual acceptance",
+      "Complete shared TPP/GZ/fullcapability showcase"
+    ],
+    "cleanup": "Exactoriginal settings/9studio hashes and all HMD/controller poses reverified; buttonsaxes0; final nativeheld0selected0 bothratsmoving. Ownedgame/operator stopped; Steam/unrelatedsessions retained. Completed studio backup transaction removed per studio-transaction-cleanup.json. Bothbuildslotsverified,zeroobsoletebuilds. Final contact recordingfailure remains explicit.",
+    "candidate": "d4a9fbaeb657fd61f76c591959ef831d54485cae1a87722bf9983e5e6e649a15",
+    "checks": {
       "ctest_groups": 62,
       "ctest": "passed",
       "packaged_installer": "passed",
-      "build_log": "artifacts/cockpit-audit-combined-checked-build.log",
-      "candidate_receipt": "artifacts/cockpit-audit-20261109/candidate.json"
+      "build_log": "artifacts/cockpit-audit-native-boundary-build.log",
+      "scope": "Finald4a9 checked/deployed; simulator cases do not certify physicalheadset/fullgame"
     },
-    "e9940f282a27e2c40fff9deae53f311e4647e9f128a79b57579fccff17b908de": {
-      "ctest_groups": 62,
-      "ctest": "passed",
-      "packaged_installer": "passed",
-      "build_log": "artifacts/cockpit-audit-resource-diagnostic-build.log",
-      "scope": "Checked diagnostic candidate e994; new rat realization selector is not yet built/deployed"
+    "candidate_outcomes": {
+      "rat_cold_load": {
+        "status": "failed",
+        "run": "20261109T151003949222Z",
+        "evidence": "artifacts/cockpit-audit-20261109/candidate-cold-load-crash.log",
+        "same_dll_without_dataset": "20261109T151430691090Z",
+        "isolation": "Title boot succeeds after removing only recognized dataset/routes; not rat acceptance",
+        "next": "Correct native metadata/importer and cold-test next combined candidate",
+        "candidate_sha256": "fbf75f8463553c5dab20dc05b8af9e1dcdf89e11095840afc0ee77a8a2c743fc"
+      },
+      "tape_idle": {
+        "status": "scoped_observed_pass",
+        "run": "20261109T151720323386Z",
+        "evidence": "artifacts/cockpit-audit-20261109/independent-idle-review.json",
+        "scope": "Six untouched tapes unchanged at published precision over 50 observations/18.172s; both final eyes reviewed",
+        "candidate_sha256": "fbf75f8463553c5dab20dc05b8af9e1dcdf89e11095840afc0ee77a8a2c743fc"
+      },
+      "workbench": {
+        "status": "scoped_observed_pass_with_visual_limits",
+        "run": "20261109T151923022778Z",
+        "evidence": "artifacts/cockpit-audit-20261109/independent-workbench-review.json",
+        "scope": "Cassette pickup/drop/recover/seat/eject; each-hand camera shutter/print; new photo board attachment",
+        "limits": [
+          "Large sleeve caps",
+          "Older gray board items",
+          "No note/drawing/gallery-navigation/persistence or all-interruption acceptance"
+        ],
+        "final_png_provenance": "artifacts/cockpit-audit-20261109/workbench-png-provenance.json",
+        "candidate_sha256": "fbf75f8463553c5dab20dc05b8af9e1dcdf89e11095840afc0ee77a8a2c743fc"
+      },
+      "dog_before_idroid": {
+        "status": "scoped_observed_pass",
+        "run": "20261109T152349065702Z",
+        "evidence": "artifacts/cockpit-audit-20261109/independent-dog-presence-review.json",
+        "scope": "Adult main3 outfit visible in both final eyes before iDroid; native alpha1 versus baseline.01",
+        "candidate_sha256": "fbf75f8463553c5dab20dc05b8af9e1dcdf89e11095840afc0ee77a8a2c743fc"
+      },
+      "dog_close_pet": {
+        "status": "failed_visual_acceptance",
+        "run": "20261109T153000462393Z",
+        "native_response_counter": [
+          0,
+          1
+        ],
+        "scope": "Actual native physical response occurs but model disappears in both final eyes at close approach",
+        "evidence": "artifacts/cockpit-audit-20261109/independent-pet-failure-review.json",
+        "diagnosis": "Native third-person near-camera query inner1m/outer1.5m; alpha.01 at contact",
+        "diagnostic_evidence": "artifacts/cockpit-audit-20261109/dog-near-fade-findings.json",
+        "next": "Gated near-camera-query suppression including interactive title pending next combined candidate",
+        "candidate_sha256": "fbf75f8463553c5dab20dc05b8af9e1dcdf89e11095840afc0ee77a8a2c743fc"
+      },
+      "dog_close_visibility_3efd": {
+        "candidate_sha256": "3efd92235ed304a613d55395769241b32cf8b06e34ae80d52b571fae091e2799",
+        "run": "20261109T155256009317Z",
+        "status": "scoped_close_visibility_pass_pet_response_unproved",
+        "native_response_counter": [
+          0,
+          0
+        ],
+        "evidence": "artifacts/cockpit-audit-20261109/independent-closefix-pet-review.json"
+      },
+      "dog_reachable_pet_e994": {
+        "candidate_sha256": "e9940f282a27e2c40fff9deae53f311e4647e9f128a79b57579fccff17b908de",
+        "run": "20261109T160112581139Z",
+        "status": "scoped_visible_native_physical_response_observed",
+        "native_response_counter": [
+          0,
+          1
+        ],
+        "native_response_during_hand_only_stroke": true,
+        "both_final_eyes_reviewed": true,
+        "scope": "One right-hand ACC adult-main3 interaction after staged25cm/33cm approach; no limb-length route mutation, no physical-headset/all-outfit acceptance",
+        "evidence": "artifacts/cockpit-audit-20261109/independent-reachable-pet-review.json"
+      },
+      "rat_corrected_metadata_crash": {
+        "candidate_sha256": "3efd92235ed304a613d55395769241b32cf8b06e34ae80d52b571fae091e2799",
+        "run": "20261109T154440704636Z",
+        "status": "failed_cold_load",
+        "scope": "Metadata correction alone did not resolve native resource initialization failure"
+      },
+      "rat_order_only_boot": {
+        "candidate_sha256": "e9940f282a27e2c40fff9deae53f311e4647e9f128a79b57579fccff17b908de",
+        "status": "title_and_acc_boot_pass_native_realization_missing",
+        "runs": [
+          "20261109T160538671488Z",
+          "20261109T161019250477Z"
+        ],
+        "archive_verification": "artifacts/cockpit-audit-20261109/rat-order-only-independent-verification.json",
+        "scope": "Order-only changes preserve payloads/references and unrelated records; native models load but active logical mapping remains511 and visible rats absent",
+        "next": "Production ordering plus reviewed selector fallback pending combined build/deploy/live checks"
+      },
+      "departure_passenger_view": {
+        "candidate_sha256": "e9940f282a27e2c40fff9deae53f311e4647e9f128a79b57579fccff17b908de",
+        "run": "20261109T163421149224Z",
+        "status": "passenger_view_concern_orientation_vs_rendering_unresolved",
+        "evidence": "artifacts/cockpit-audit-20261109/independent-deployment-compositor-review.json",
+        "scope": "Actual right-eye compositor terrain view while direct native ridden helicopter persists beforeY; native camera remains near native anatomical eye. Large excursion not established. HMD turn and vehicle-model join required.",
+        "arrival_both_eyes_reviewed": true,
+        "capture_limit": "4.07/2.56fps, about50s gap, no continuous stereo/headset acceptance"
+      },
+      "mg_operator_approach": {
+        "candidate_sha256": "e9940f282a27e2c40fff9deae53f311e4647e9f128a79b57579fccff17b908de",
+        "run": "20261109T163811774084Z",
+        "status": "failed_operator_approach_before_mount",
+        "evidence": "artifacts/cockpit-audit-20261109/independent-mg-approach-review.json",
+        "distance_m": 0.23762389447138227,
+        "required_distance_below_m": 0.2,
+        "scope": "No mounted steering/fire or reversal diagnosis; seven approach pulses, life unchanged, input/menu cleanup verified"
+      },
+      "cover_contact_gap": {
+        "candidate_sha256": "e9940f282a27e2c40fff9deae53f311e4647e9f128a79b57579fccff17b908de",
+        "run": "20261109T164632272313Z",
+        "prerequisite_route": "20261109T164525146609Z",
+        "status": "cover_contact_not_established_no_pass_or_defect",
+        "native_behind": [
+          false,
+          false
+        ],
+        "evidence": "artifacts/cockpit-audit-20261109/independent-cover-gap-review.json",
+        "scope": "Both eyes reviewed, native eligible contact unproved; no cover pass/defect. Earlier sandboxCIM refusals are not game failures."
+      },
+      "rat_ACC_appearance_55c4": {
+        "candidate_sha256": "55c4f227ed36423023fbd5a4700d5ed522fe9ade910666970c26d2e47381948c",
+        "run": "20261109T165700989113Z",
+        "status": "scoped_native_rats_visible_no_interaction_pass",
+        "evidence": "artifacts/cockpit-audit-20261109/independent-ACC-rat-appearance-review.json",
+        "limits": "Floor contact admission blocked; title and global-field absence unresolved"
+      },
+      "continue_55c4": {
+        "candidate_sha256": "55c4f227ed36423023fbd5a4700d5ed522fe9ade910666970c26d2e47381948c",
+        "runs": [
+          "20261109T165342080447Z",
+          "20261109T165543072209Z"
+        ],
+        "status": "native_continue_ACC_arrival_observed",
+        "both_arrival_eyes_reviewed": true,
+        "controller_restoration_reported": true,
+        "limits": "Not continuous transition/headset acceptance"
+      },
+      "dog_adjacent_55c4": {
+        "candidate_sha256": "55c4f227ed36423023fbd5a4700d5ed522fe9ade910666970c26d2e47381948c",
+        "run": "20261109T165936797862Z",
+        "status": "close_visible_native_response_during_contact_dwell",
+        "counter_after": 1,
+        "counter_before": null,
+        "response_during_hand_only_stroke": false,
+        "both_final_eyes_reviewed": true,
+        "evidence": "artifacts/cockpit-audit-20261109/independent-rat-adjacent-pet-review.json"
+      },
+      "passenger_direction_55c4": {
+        "candidate_sha256": "55c4f227ed36423023fbd5a4700d5ed522fe9ade910666970c26d2e47381948c",
+        "run": "20261109T170123325433Z",
+        "status": "outward_door_view_explains_tested_route_no_excursion_reproduced",
+        "evidence": "artifacts/cockpit-audit-20261109/independent-passenger-direction-review.json",
+        "scope": "Both final eyes directional cabin/door/Quiet and threshold; nativepassenger7168/type14; camera-head~0.137m",
+        "capture_limit": "ActualRIGHT compositor175frames/45.079s/3.882fps; not stereo/headset acceptance",
+        "broader_user_report": "open"
+      },
+      "rifle_fixed_1x_e994": {
+        "candidate_sha256": "e9940f282a27e2c40fff9deae53f311e4647e9f128a79b57579fccff17b908de",
+        "run": "20261109T164715773307Z",
+        "status": "native_fixed1x_and_two_round_discharge_observed",
+        "scope": "HIPammo40to38; no magnifiedzoom/globalrender-model identity/alignment/hit claim",
+        "evidence": "private/showcase/cockpit-audit-edition-20261109/takes.json"
+      },
+      "workbench_aa389": {
+        "candidate_sha256": "aa3891bbc8fac1b939eacfffa7de066a7f283ab2aa41eada42e4c69171285eb1",
+        "run": "20261109T171732023594Z",
+        "status": "failed_intended_left_marker_board_stroke",
+        "partial_observed": [
+          "tape pickup/drop/recover/seat/eject",
+          "bothcamera prints",
+          "typedTAPE note andrightstroke",
+          "newboard attachment",
+          "title rat appearance"
+        ],
+        "evidence": "artifacts/cockpit-audit-20261109/independent-final-workbench-review.json",
+        "geometry": "minimum170.793mm tip-plane gap; overlappingold16 stroke2to3,new23 stays1; no deadinput diagnosis"
+      },
+      "rat_boundary_aa389": {
+        "candidate_sha256": "aa3891bbc8fac1b939eacfffa7de066a7f283ab2aa41eada42e4c69171285eb1",
+        "status": "reproduced_native_rat_stranded_by_sampled_horizontal_edge",
+        "evidence": "artifacts/cockpit-audit-20261109/rat-boundary-reproduction.md",
+        "excess_m": 0.002531,
+        "native_center_root_offset_m": 0.199951,
+        "resolution_candidate": "d4a9fbaeb657fd61f76c591959ef831d54485cae1a87722bf9983e5e6e649a15"
+      },
+      "mounted_physical_55c4": {
+        "candidate_sha256": "55c4f227ed36423023fbd5a4700d5ed522fe9ade910666970c26d2e47381948c",
+        "run": "20261109T171219209609Z",
+        "status": "correct_hand_direction_and_release_telemetry_oneMG_visualfeel_open",
+        "evidence": "artifacts/cockpit-audit-20261109/mounted-current-independent-review.json",
+        "scope": "Both spatial signs correct,regrabdelta0,releaseaxes/mask0,viewindependent; immediateinput with90percent nativeyaw682to732ms afterfinalRPC",
+        "limits": "Gun/contact croppedoutsideheldmovie; no both-eye grip/feel/allmount/fire pass"
+      },
+      "continue_d4a9": {
+        "candidate_sha256": "d4a9fbaeb657fd61f76c591959ef831d54485cae1a87722bf9983e5e6e649a15",
+        "run": "20261109T173324638047Z",
+        "status": "ACC_arrival_observed_both_final_eyes",
+        "evidence": "artifacts/cockpit-audit-20261109/independent-final-continue-review.json"
+      },
+      "rat_contact_procedure_failures_d4a9": {
+        "candidate_sha256": "d4a9fbaeb657fd61f76c591959ef831d54485cae1a87722bf9983e5e6e649a15",
+        "run": "20261109T173437019666Z",
+        "status": "failed_procedure_not_native_rat_defect",
+        "scope": "Already-satisfied crouch no dispatch; correctedcrouch pass;20cm packet missingrequiredorientation rejectedbeforedispatch; posesrestored",
+        "restoration_evidence": "artifacts/cockpit-audit-20261109/contact-restored-state.json"
+      },
+      "rat_contact_d4a9": {
+        "candidate_sha256": "d4a9fbaeb657fd61f76c591959ef831d54485cae1a87722bf9983e5e6e649a15",
+        "run": "20261109T174022319502Z",
+        "status": "scoped_native_right_ACC_rat1_pickup_lift_lower_and_withdrawal_observed",
+        "native_held_y": 1197.39,
+        "native_lifted_y": 1197.67,
+        "floor_y": 1197.3,
+        "held_after_withdrawal": 0,
+        "selected_after_withdrawal": 0,
+        "action_case_results": "all6observed_pass",
+        "aggregate_result": "FAILED_recording_segment0003",
+        "release_ready": false,
+        "recording_error": "recording/segment-0003.mp4 failed",
+        "evidence": "artifacts/cockpit-audit-20261109/independent-final-rat-contact-review.json",
+        "scope": "Wholeheldratbothfinaleyes;liftfeet/palmvisibleupperbodycropped;loweredemptyrightpalm/nativewalking;withdrawalpairpartlyoccluded",
+        "limits": "Finald4a9ACC only; titleappearanceaa389; no continuousvideo/fullgame/field/headset acceptance"
+      }
     },
-    "55c4f227ed36423023fbd5a4700d5ed522fe9ade910666970c26d2e47381948c": {
-      "ctest_groups": 62,
-      "ctest": "passed",
-      "packaged_installer": "passed",
-      "build_log": "artifacts/cockpit-audit-native-realization-final-build.log",
-      "scope": "Installed55c4 contains rat ordering/selector; new floor,center,cuff source edits not in this DLL"
-    }
+    "fresh_showcase": {
+      "status": "partial_mixed_candidate_audit_edition",
+      "seconds": 115.1,
+      "path": "private/showcase/cockpit-audit-edition-20261109/MGS5VR-Cockpit-Field-Audit-Edition.mp4",
+      "sha256": "8faf52d55e25f55c79c92ef70214576e9cf2d85667abaf9da69a9624f701443d",
+      "provenance": "private/showcase/cockpit-audit-edition-20261109/edit-index.json",
+      "candidate_sha256s": [
+        "fbf75f8463553c5dab20dc05b8af9e1dcdf89e11095840afc0ee77a8a2c743fc",
+        "e9940f282a27e2c40fff9deae53f311e4647e9f128a79b57579fccff17b908de",
+        "55c4f227ed36423023fbd5a4700d5ed522fe9ade910666970c26d2e47381948c"
+      ],
+      "continuous_video_source": "nativeRIGHTsource_eye_before_runtime_composition",
+      "checkpoint_source": "separate sequential final-compositor PNGs",
+      "audio": "originalnative retained; technicaldecode passed; listeningpending",
+      "output_review": "Reviewed all 10 encoded chapter midpoint frames, full-size pet/rat chapters and source motion/contact sheets; labels, aspect, action visibility and known caps retained. Not an every-frame or headset acceptance review.",
+      "scope": "10 scoped chapters; rats appearance only, fixed1x rifle without alignmentclaim; not whole-game or continuous single-candidate playthrough",
+      "old_cut_unchanged": true
+    },
+    "user_report_rat_absence": {
+      "reported_utc_date": "2026-11-09",
+      "scope": "Rats not visible anywhere, including normal field gameplay",
+      "user_suspects": "Regression",
+      "status": "user_reported_not_yet_reproduced_in_fresh_field_session",
+      "diagnosis": "Not established",
+      "separate_reproduced_failure": "The new authored cabin dataset cold-load crash is a distinct observed failure; repairing it does not establish resolution of gameplay-wide rat absence.",
+      "investigation": "Actor and cassette reviewers audit shared native resources/visibility path; runtime coordinator to observe a known native rat location in a bounded field check.",
+      "field_observation": "Fresh mission30010 sample registered5 definitions but enable nil/active model list empty; inspected stock free-roam source enables birds only. Not reproduction at an enabled rat habitat or global resolution."
+    },
+    "prior_candidate_checks": {
+      "fbf75f8463553c5dab20dc05b8af9e1dcdf89e11095840afc0ee77a8a2c743fc": {
+        "ctest_groups": 62,
+        "ctest": "passed",
+        "packaged_installer": "passed",
+        "build_log": "artifacts/cockpit-audit-combined-checked-build.log",
+        "candidate_receipt": "artifacts/cockpit-audit-20261109/candidate.json"
+      },
+      "e9940f282a27e2c40fff9deae53f311e4647e9f128a79b57579fccff17b908de": {
+        "ctest_groups": 62,
+        "ctest": "passed",
+        "packaged_installer": "passed",
+        "build_log": "artifacts/cockpit-audit-resource-diagnostic-build.log",
+        "scope": "Checked diagnostic candidate e994; new rat realization selector is not yet built/deployed"
+      },
+      "55c4f227ed36423023fbd5a4700d5ed522fe9ade910666970c26d2e47381948c": {
+        "ctest_groups": 62,
+        "ctest": "passed",
+        "packaged_installer": "passed",
+        "build_log": "artifacts/cockpit-audit-native-realization-final-build.log",
+        "scope": "Installed55c4 contains rat ordering/selector; new floor,center,cuff source edits not in this DLL"
+      }
+    },
+    "next": "Observe naturally enabled field rat habitat; actual optics/laser/muzzle-hit alignment; eligiblecover; visuallyframed mounted grip/physicalfeel; remainingstudio/persistence andsharedTPP/GZcoverage. Rat1ACCappearance/pickup/lowering no longer the next missing feature.",
+    "selector_55c4": {
+      "status": "installed_ACC_appearance_observed_title_and_contact_open",
+      "evidence": "artifacts/cockpit-audit-20261109/rat-selector-independent-review.json",
+      "scope": "Original selector first; exact two owned locator/route identities; fresh native title/ACC; native stop/enable/NPC guards; independent eligible subset and native ranking; no fake models/transform writes",
+      "required_live": [
+        "Cold title/ACC realization",
+        "Visible rat pickup/release",
+        "Scene transition and ordinary field forwarding"
+      ],
+      "candidate_sha256": "55c4f227ed36423023fbd5a4700d5ed522fe9ade910666970c26d2e47381948c"
+    },
+    "prior_fresh_showcase": {
+      "status": "partial_working_cut",
+      "seconds": 82.3,
+      "path": "private/showcase/cockpit-20261109/MGS5VR-Fresh-Cockpit-Chapter.mp4",
+      "sha256": "df83ca7f6e965655a3d4f623ecdf1d524d4c22818fddf64fafee62e2b1bb5df7",
+      "provenance": "private/showcase/cockpit-20261109/edit-index.json",
+      "fresh_runs": [
+        "20261109T151720323386Z",
+        "20261109T151923022778Z",
+        "20261109T152349065702Z"
+      ],
+      "old_gameplay_reused": false,
+      "continuous_video_source": "native right-eye source before runtime composition, not final-compositor video",
+      "checkpoint_source": "separate paired final-compositor PNGs",
+      "audio": "original game track preserved; technical decode passed; auditory review pending",
+      "output_review": "full decode and representative layout frames reviewed",
+      "scope": "Seven scoped cockpit chapters, not complete cockpit/all-VR showcase; close-pet failure excluded from positive footage"
+    },
+    "source_batch_resolution": {
+      "status": "checked_deployed",
+      "candidate_sha256": "d4a9fbaeb657fd61f76c591959ef831d54485cae1a87722bf9983e5e6e649a15",
+      "changes": [
+        "Bounded10mm floor admission preserving35mm walls/ceiling and nativefloorAt",
+        "Translate native logical position by fresh root delta, preserving existing offset",
+        "Native-geometry-admitted recessed cuff lining with conservative flat fallback"
+      ],
+      "required_live": [
+        "Native root/model/logical representation observation",
+        "Visible rat pickup/lift/lowering",
+        "Both-eye cuff movement and adjacent dog/transition checks"
+      ],
+      "limits": "Selective cuff recess only; leftflat/conspicuous ends remain. No fullvolume/headset proof",
+      "additional_boundary_repair": "Remove sampledX/Z actor rejection after aa389 nativewalk2.531mmbeyondedge; retain verticalcontext/6m/nativeownership and floorAt contact"
+    },
+    "cleanup_evidence": [
+      "artifacts/cockpit-audit-20261109/final-restored-state.json",
+      "artifacts/cockpit-audit-20261109/final-restored-rats.json",
+      "artifacts/cockpit-audit-20261109/studio-restoration-final.json",
+      "artifacts/cockpit-audit-20261109/studio-transaction-cleanup.json"
+    ]
   },
-  "next": "Observe naturally enabled field rat habitat; actual optics/laser/muzzle-hit alignment; eligiblecover; visuallyframed mounted grip/physicalfeel; remainingstudio/persistence andsharedTPP/GZcoverage. Rat1ACCappearance/pickup/lowering no longer the next missing feature.",
-  "selector_55c4": {
-    "status": "installed_ACC_appearance_observed_title_and_contact_open",
-    "evidence": "artifacts/cockpit-audit-20261109/rat-selector-independent-review.json",
-    "scope": "Original selector first; exact two owned locator/route identities; fresh native title/ACC; native stop/enable/NPC guards; independent eligible subset and native ranking; no fake models/transform writes",
-    "required_live": [
-      "Cold title/ACC realization",
-      "Visible rat pickup/release",
-      "Scene transition and ordinary field forwarding"
-    ],
-    "candidate_sha256": "55c4f227ed36423023fbd5a4700d5ed522fe9ade910666970c26d2e47381948c"
-  },
-  "prior_fresh_showcase": {
-    "status": "partial_working_cut",
-    "seconds": 82.3,
-    "path": "private/showcase/cockpit-20261109/MGS5VR-Fresh-Cockpit-Chapter.mp4",
-    "sha256": "df83ca7f6e965655a3d4f623ecdf1d524d4c22818fddf64fafee62e2b1bb5df7",
-    "provenance": "private/showcase/cockpit-20261109/edit-index.json",
-    "fresh_runs": [
-      "20261109T151720323386Z",
-      "20261109T151923022778Z",
-      "20261109T152349065702Z"
-    ],
-    "old_gameplay_reused": false,
-    "continuous_video_source": "native right-eye source before runtime composition, not final-compositor video",
-    "checkpoint_source": "separate paired final-compositor PNGs",
-    "audio": "original game track preserved; technical decode passed; auditory review pending",
-    "output_review": "full decode and representative layout frames reviewed",
-    "scope": "Seven scoped cockpit chapters, not complete cockpit/all-VR showcase; close-pet failure excluded from positive footage"
-  },
-  "source_batch_resolution": {
-    "status": "checked_deployed",
-    "candidate_sha256": "d4a9fbaeb657fd61f76c591959ef831d54485cae1a87722bf9983e5e6e649a15",
-    "changes": [
-      "Bounded10mm floor admission preserving35mm walls/ceiling and nativefloorAt",
-      "Translate native logical position by fresh root delta, preserving existing offset",
-      "Native-geometry-admitted recessed cuff lining with conservative flat fallback"
-    ],
-    "required_live": [
-      "Native root/model/logical representation observation",
-      "Visible rat pickup/lift/lowering",
-      "Both-eye cuff movement and adjacent dog/transition checks"
-    ],
-    "limits": "Selective cuff recess only; leftflat/conspicuous ends remain. No fullvolume/headset proof",
-    "additional_boundary_repair": "Remove sampledX/Z actor rejection after aa389 nativewalk2.531mmbeyondedge; retain verticalcontext/6m/nativeownership and floorAt contact"
-  },
-  "cleanup_evidence": [
-    "artifacts/cockpit-audit-20261109/final-restored-state.json",
-    "artifacts/cockpit-audit-20261109/final-restored-rats.json",
-    "artifacts/cockpit-audit-20261109/studio-restoration-final.json",
-    "artifacts/cockpit-audit-20261109/studio-transaction-cleanup.json"
-  ]
-},
   "gz_menu_aim_2026_10_27": {
     "candidate": "8c4f2eb06c1e639a395b83b73f7d58df0de4fa201166bc09ddd239bb021638ea",
     "retained_runs": [
@@ -2496,7 +4758,7 @@
         "both_hand_stick_release": "native axes neutral"
       },
       "failures": [
-        "Right-hand acquisition chased native pitch, oscillating about 15ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“18 degrees during a pure yaw movement.",
+        "Right-hand acquisition chased native pitch, oscillating about 15–18 degrees during a pure yaw movement.",
         "Native mounted state ended after trigger; fixture subsequently reports broken. Cause and shot/impact remain unproven."
       ],
       "visual_limits": "Held views are native source-eye recording checkpoints, not compositor stereo captures. Hands/contact acceptance remains pending.",
@@ -2551,7 +4813,7 @@
       "candidate_sha256": "e64919c6caa505fd21743b51be6cebb7095ef5227089fca501a0ff2f9364c221",
       "baseline_run": "20261022T044008503318Z",
       "retained_run": "20261022T045333990203Z",
-      "result": "Cabin marker/contact and loose-sheet batch on e64919c6caa5: marker socket and finger articulation now meet at the thumb/index grip instead of burying the shaft in the palm. Both-hand writing and both final eyes reviewed. Previously edge-balanced sheets (20ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“90 degrees) now rest flat; ten unchanged loose sheets show at most 0.0001 degree tilt and no displacement throughout the combined run. Cassette handling, both-hand camera use, caption editing, freehand writing and board pinning complete. Wider grip orientations, physical Quest remain open. Owned session closed; published play unchanged.",
+      "result": "Cabin marker/contact and loose-sheet batch on e64919c6caa5: marker socket and finger articulation now meet at the thumb/index grip instead of burying the shaft in the palm. Both-hand writing and both final eyes reviewed. Previously edge-balanced sheets (20–90 degrees) now rest flat; ten unchanged loose sheets show at most 0.0001 degree tilt and no displacement throughout the combined run. Cassette handling, both-hand camera use, caption editing, freehand writing and board pinning complete. Wider grip orientations, physical Quest remain open. Owned session closed; published play unchanged.",
       "remaining": [
         "Wider marker grip orientations",
         "Broader FP09/FP10",
@@ -2574,7 +4836,7 @@
         {
           "sha256_prefix": "1bbaac705854",
           "run": "20261022T051925150310Z",
-          "failure": "Native eye identity joined, but fitted eye remained26ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“31cm below cached passenger anchor; body rejected."
+          "failure": "Native eye identity joined, but fitted eye remained26–31cm below cached passenger anchor; body rejected."
         },
         {
           "sha256_prefix": "a563468ce054",
@@ -3011,9 +5273,9 @@
     "physical_headset_acceptance": false,
     "extreme_reach_followup": {
       "candidate_changed": false,
-      "retained_final_runs": "neutral return palm error below1mm; extreme target clamp44Ã¢â‚¬â€œ59cm",
+      "retained_final_runs": "neutral return palm error below1mm; extreme target clamp44–59cm",
       "captured_solver_fixture": "native upper/lower28.4/25.5cm; requested shoulder-to-wrist106cm; reach-only unavoidable clamp52.1cm",
-      "independent_dense_comparison": "200000 elbow directions; sampled improvement0.9Ã¢â‚¬â€œ1.2mm over production fallback with/without stereo padding",
+      "independent_dense_comparison": "200000 elbow directions; sampled improvement0.9–1.2mm over production fallback with/without stereo padding",
       "conclusion": "No additional IK rewrite justified by unreachable-pose clamp. Current mesh eye penetration unproven without joined palette; physical comfort/reachable reproduction still required."
     }
   },
@@ -4025,7 +6287,7 @@
       "staging_discards": 0,
       "interpretation": "Cadence is evaluated after ready GPU copies on frame calls; this does not distinguish delayed caller scheduling from recorder work. A larger encoder queue alone cannot address the 48 unscheduled slots."
     },
-    "sequence_gap_review": "Thirty-six of 61 missing slots fall in gaps with unchanged source and image sequence endpoints; largest 0.215s begins at 62.327s. Long gaps cluster 60Ã¢â‚¬â€œ63s after left-camera print; two final-eye requests overlap 60.382Ã¢â‚¬â€œ60.739s and 60.935Ã¢â‚¬â€œ61.259s. Endpoints and overlap do not prove intermediate state, a stall, or causation."
+    "sequence_gap_review": "Thirty-six of 61 missing slots fall in gaps with unchanged source and image sequence endpoints; largest 0.215s begins at 62.327s. Long gaps cluster 60–63s after left-camera print; two final-eye requests overlap 60.382–60.739s and 60.935–61.259s. Endpoints and overlap do not prove intermediate state, a stall, or causation."
   },
   "cabin_diagonal_guard_failure_2026_10_27": {
     "run": "20261027T174300006026Z",

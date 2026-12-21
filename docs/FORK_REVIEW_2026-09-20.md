@@ -54,3 +54,13 @@ mode (#8), and Ground Zeroes support (#7). Closed reports for smooth turn (#9)
 and Virtual Desktop recenter tilt (#6) still belong in regression checks.
 Issue closure is not evidence that the current installed build passes them.
 No issues, comments, or pull requests were modified during this review.
+
+## 21 November follow-up
+
+GitHub still listed the same five forks, with their latest pushes between
+9 and 18 September. Main already credits s-ilent for adaptive pacing. The
+display configuration diagnostic from s-ilent’s `5487c58` was adapted for
+the current source. At startup the log identifies the checked path and
+distinguishes a missing file from a configuration without `[display] enabled=1`.
+The Phantom Pain and Ground Zeroes render-window tests exercise both cases.
+Frame-time and headset behavior were outside those tests.

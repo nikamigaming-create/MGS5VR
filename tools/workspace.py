@@ -138,10 +138,11 @@ def tree_bytes(path):
     return sum(p.stat().st_size for p in Path(path).rglob("*") if p.is_file())
 
 
-def processes():
+def processes(*, gz=False):
     if sys.platform != "win32":
         return []
-    script = ("Get-CimInstance Win32_Process -Filter \"Name='mgsvtpp.exe'\" | "
+    executable = 'MgsGroundZeroes.exe' if gz else 'mgsvtpp.exe'
+    script = (f"$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -Filter \"Name='{executable}'\" | "
               "Where-Object { $mgsProcess=Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; $mgsProcess -and !$mgsProcess.HasExited } | "
               "Select-Object ProcessId,ExecutablePath,CreationDate | ConvertTo-Json -Compress")
     result = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
@@ -292,18 +293,31 @@ def promote(stage, play=None, previous=None):
     remove_tree(stage, ROOT / "build")
 
 
-def deploy(value, known_old=None, build=None):
+def deploy(value, known_old=None, build=None, *, gz_dir=None):
     build = build or PLAY
     manifest = checked_build(build, value.get("pinned_build") if build == PLAY else None)
-    if not value.get("game_dir"):
+    gz = gz_dir is not None
+    if not gz and not value.get("game_dir"):
         raise ValueError("Configure the game once before installing a build")
-    running = bool(processes())
-    game = Path(value["game_dir"]).resolve()
+    running = bool(processes(gz=True) if gz else processes())
+    game = Path(gz_dir if gz else value["game_dir"]).resolve()
     safe_tree(game / "dinput8.dll", game)
-    if digest(game / "mgsvtpp.exe") != SUPPORTED_EXE:
+    if gz:
+        profile_path = 'profiles/gz-1.0.0.5.json'
+        if profile_path not in manifest['files']:
+            raise ValueError('Selected slot lacks the Ground Zeroes profile')
+        profile = read_json(build / profile_path)
+        if not profile.get('capabilities', {}).get('tracked_player_rig') or len(profile.get('owned_optics', {})) != 5:
+            raise ValueError('Selected slot predates the checked Ground Zeroes rig and optics')
+        if digest(game / 'MgsGroundZeroes.exe') != profile['sha256']:
+            raise ValueError('Unsupported Ground Zeroes executable')
+    elif digest(game / "mgsvtpp.exe") != SUPPORTED_EXE:
         raise ValueError("Unsupported TPP executable")
     record_path = game / "mgs5vr-install.json"
     record = read_json(record_path)
+    if gz and (record.get('game_executable', '').lower() != 'mgsgroundzeroes.exe'
+               or record.get('game_sha256', '').lower() != profile['sha256']):
+        raise ValueError('Expected a recorded Ground Zeroes installation')
     if (record.get("schema") != 1 or record.get("product") != "MGS5VR theatre preview"
             or Path(record.get("game_dir", "")).resolve() != game):
         raise ValueError("Install record does not own this game folder")
@@ -316,11 +330,12 @@ def deploy(value, known_old=None, build=None):
             raise ValueError(f"Incomplete recorded install: {name}")
     for name in BINARIES:
         allowed = {record["files"].get(name)}
-        allowed.add(value.get("trusted_local_files", {}).get(name))
-        if name == "dinput8.dll":
-            allowed.add(value.get("trusted_local_dll"))
-        if known_old:
-            allowed.add(known_old.get(name))
+        if not gz:
+            allowed.add(value.get("trusted_local_files", {}).get(name))
+            if name == "dinput8.dll":
+                allowed.add(value.get("trusted_local_dll"))
+            if known_old:
+                allowed.add(known_old.get(name))
         for base in (PLAY, DEV, ROOT / "build/Release"):
             if (base / name).exists():
                 allowed.add(digest(base / name))
@@ -341,11 +356,29 @@ def deploy(value, known_old=None, build=None):
     if running and assets_changed:
         raise ValueError('Close MGSV before changing the controller models')
     controls_changed = controls != (game / "mgs5vr-controls.ini").read_bytes()
+    if gz or 'tools/pouch-assets.json' in manifest['files']:
+        assets = profile['owned_optics'] if gz else read_json(build / 'tools/pouch-assets.json')
+        missing = False
+        for asset, expected in assets.items():
+            path = game / asset
+            safe_tree(path, game)
+            if not path.is_file():
+                missing = True
+            elif digest(path) != expected:
+                raise ValueError(f'Existing modified owned asset was preserved: {asset}')
+        if missing:
+            if running:
+                raise ValueError('Close MGSV to import missing owned models')
+            run([build / 'mgs5vr_import.exe', game, game / 'retail-assets'])
+            for asset, expected in assets.items():
+                safe_tree(game / asset, game)
+                if not (game / asset).is_file() or digest(game / asset) != expected:
+                    raise ValueError(f'Owned import did not verify: {asset}')
     if running and controls_changed:
         raise ValueError("Close MGSV before changing the build's control-settings compatibility")
     # Native datasets are installed for the exact checked candidate as well as
     # its DLL. The published slot predating this module remains unchanged.
-    if 'tools/install-cabin-actors.ps1' in manifest['files']:
+    if not gz and 'tools/install-cabin-actors.ps1' in manifest['files']:
         cabin_command = ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
                          '-File', build / 'tools/install-cabin-actors.ps1', '-GameDir', game,
                          '-Importer', build / 'mgs5vr_import.exe']
@@ -423,9 +456,10 @@ def deploy(value, known_old=None, build=None):
                 temporary.unlink()
         if recovered:
             remove_tree(rollback, ROOT / "build")
-    value["trusted_local_dll"] = manifest["files"]["dinput8.dll"]
-    value["trusted_local_files"] = {name: manifest["files"][name] for name in BINARIES}
-    write_json(SETTINGS, value)
+    if not gz:
+        value["trusted_local_dll"] = manifest["files"]["dinput8.dll"]
+        value["trusted_local_files"] = {name: manifest["files"][name] for name in BINARIES}
+        write_json(SETTINGS, value)
     print(f"Installed {manifest['files']['dinput8.dll'][:12]} from {build}; personal settings preserved.")
 
 
@@ -461,7 +495,9 @@ def refresh(args):
     known_old = {name: digest(ROOT / "build/Release" / name) for name in BINARIES
                  if (ROOT / "build/Release" / name).exists()}
     run(["cmake", "--preset", "windows-x64", f"-DPython3_EXECUTABLE={sys.executable}"])
-    run(["cmake", "--build", "--preset", "release", "--parallel"])
+    # A bare --parallel overrides CMake's worker limit on MSBuild hosts.
+    parallel = [] if os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL") else ["--parallel"]
+    run(["cmake", "--build", "--preset", "release", *parallel])
     run(["ctest", "--preset", "release", "--output-junit", ROOT / "build/current-tests.xml"])
     stage = ROOT / "build/dev-stage"
     if (ROOT / "build/slot-rollback").exists():
@@ -791,7 +827,8 @@ def main():
     build.set_defaults(handler=refresh)
     install = commands.add_parser("deploy", help="Switch the installed game without changing either retained build")
     install.add_argument("--slot", choices=("play", "dev"), default="play")
-    install.set_defaults(handler=lambda args: deploy(settings(), build=PLAY if args.slot == "play" else DEV))
+    install.add_argument("--gz-dir", type=Path, help="Update this recorded Ground Zeroes installation instead of TPP")
+    install.set_defaults(handler=lambda args: deploy(settings(), build=PLAY if args.slot == "play" else DEV, gz_dir=args.gz_dir))
     pinned = commands.add_parser("pin-build", help="Explicitly replace pinned play with the checked development build")
     pinned.add_argument("--current", action="store_true", help="Record the existing play build as pinned without replacing it")
     pinned.set_defaults(handler=pin_build)

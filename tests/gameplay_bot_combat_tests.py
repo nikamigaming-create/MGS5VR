@@ -8,13 +8,14 @@ from unittest.mock import Mock, patch
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/'tools'))
 from gameplay_bot.combat import AimProbeUnavailable, active_targets, admit, aim_error, aim_quaternion, aimed_support_frame, arm, battle_checkpoint, controller_pair, corrected_aim, effective_pitch, facing_error, fire, fresh_rig, looking_head, mul, paired_aim_position, pointing, support_poses, sight, track_and_fire, failed_aim_checkpoint, face_and_aim
 from gameplay_bot.core import BotFault
+from gameplay_bot.ground_zeroes import release_inputs
 from gameplay_bot.live import rotate
 from gameplay_bot.combat import one_hand_ready
 from gameplay_bot.autonomy import choose_vantage
 from gameplay_bot.navigation import NativeMap
 from gameplay_bot.health import HealthRecoveryNeeded, critical_wound, needs_recovery, retreat_goal
 from gameplay_bot.commander import CommanderBattleChanged, ask_commander, validate_guidance
-from gameplay_bot.emplacement import check_guards, require_unburdened_field, verify_fixture
+from gameplay_bot.emplacement import check_guards, mount_identity, require_unburdened_field, verify_fixture
 from gameplay_bot.recon import marked_lines
 from gameplay_bot.route import body_heading_error, set_posture
 from gameplay_bot.cover import floor_candidates, select as select_cover, verified_candidates
@@ -22,6 +23,32 @@ from gameplay_bot.helicopter_combat import joined_target, wait_hover, wait_suppo
 
 
 class CombatTests(unittest.TestCase):
+    def test_gz_optic_action_release_keeps_support_and_retries_failed_release(self):
+        call = Mock(side_effect=[None, RuntimeError('interrupted'), None, None])
+        support = {'hand': 'left', 'component': 'Grip'}
+        zoom = {'hand': 'right', 'component': 'ThumbstickClick'}
+        held = [support, zoom]
+        release_inputs(call, held, 1)
+        self.assertEqual(held, [support])
+        held.append(zoom)
+        with self.assertRaises(RuntimeError):
+            release_inputs(call, held, 1)
+        self.assertEqual(held, [support, zoom])
+        release_inputs(call, held)
+        self.assertEqual(held, [])
+        self.assertEqual([args.args[1]['component'] for args in call.call_args_list],
+                         ['ThumbstickClick'] * 3 + ['Grip'])
+
+    def test_emplacement_vehicle_slot_cannot_hide_a_wrong_ridden_type(self):
+        policy = {'id': 41984, 'type': 82}
+        native = {'player_vehicle_id': 41984, 'player_ridden_game_object_id': 41984,
+                  'player_ridden_game_object_type': 81}
+        self.assertIsNone(mount_identity(native, policy))
+        native['player_ridden_game_object_type'] = 82
+        self.assertEqual(mount_identity(native, policy), 'player_ridden_game_object_id')
+        native['player_ridden_game_object_id'] = 65535
+        self.assertEqual(mount_identity(native, policy), 'player_vehicle_id')
+
     def test_one_hand_requires_observed_free_support_and_rendered_firing_palm(self):
         state={'rendered':{'native_firearm':True,'right_palm_tracked':True,'weapon_support_attached':False}}
         with patch('gameplay_bot.combat.sampled_release_keys',return_value={('right','Grip',None)}):

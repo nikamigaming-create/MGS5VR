@@ -41,14 +41,22 @@ int main(){
     const std::array<uint32_t,1> shellNames{armNames[0]};
     const std::array<int32_t,1> shellParents{-1};
     require(pausedArmPartMatches(0x84a2fb2fc94ab4d1ull,armNames,armParents));
-    require(pausedArmPartMatches(0x84a051ef13b1e379ull,shellNames,shellParents));
-    require(!pausedArmPartMatches(0x84a051ef13b1e378ull,shellNames,shellParents));
-    require(!pausedArmPartMatches(0x84a051ef13b1e379ull,std::array<uint32_t,1>{armNames[1]},shellParents));
-    require(!pausedArmPartMatches(0x84a051ef13b1e379ull,shellNames,std::array<int32_t,1>{0}));
+    for(const auto resource:{0x84a051ef13b1e379ull,0x84a05cae227380b1ull}){
+        require(pausedArmPartMatches(resource,shellNames,shellParents));
+        require(!pausedArmPartMatches(resource^1ull,shellNames,shellParents));
+        require(!pausedArmPartMatches(resource,std::array<uint32_t,1>{armNames[1]},shellParents));
+        require(!pausedArmPartMatches(resource,shellNames,std::array<int32_t,1>{0}));
+        require(!pausedArmPartMatches(resource,std::array<uint32_t,2>{armNames[0],10},armParents));
+    }
     const std::array<Pose,1> frozenShell{frozen[0]};std::array<Pose,1> shell{};
     require(retargetPausedPart(armNames,source,shellNames,frozenShell,shellParents,shell));
     require(shell[0].position.x==source[0].position.x&&shell[0].position.y==source[0].position.y
         &&shell[0].orientation.w==source[0].orientation.w);
     for(int i=0;i<1000;++i)require(retargetPausedPart(armNames,source,shellNames,frozenShell,shellParents,shell));
     require(shell[0].position.x==source[0].position.x);
+    auto moved=source;
+    moved[0]={{0,.17364818f,0,.98480775f},{1.92f,.06f,.05f}};
+    require(retargetPausedPart(armNames,moved,shellNames,frozenShell,shellParents,shell));
+    require(shell[0].position.x==moved[0].position.x&&shell[0].position.y==moved[0].position.y
+        &&shell[0].position.z==moved[0].position.z&&shell[0].orientation.y==moved[0].orientation.y);
 }

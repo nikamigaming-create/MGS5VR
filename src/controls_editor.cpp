@@ -22,8 +22,12 @@ bool neutral(const PhysicalControls& physical,bool touches=false){
     for(size_t n=7;n<11;++n)if(!std::isfinite(physical.buttons[n])||physical.buttons[n]>.09f)return false;
     return true;
 }
+bool stickMoved(const std::array<float,2>& stick){
+    return std::max(std::abs(stick[0]),std::abs(stick[1]))>.7f;
+}
 size_t settingsGroup(std::string_view name){
-    if(name=="system.toggle_vr"||name=="settings.full_body"||name=="settings.eyepatch"||name=="settings.seated_mode"||name.find("height")!=name.npos)return 1;
+    if(name.find("draw")!=name.npos)return 3;
+    if(name=="system.toggle_vr"||name=="settings.full_body"||name=="settings.body_tracking"||name=="settings.eyepatch"||name=="settings.seated_mode"||name.find("height")!=name.npos)return 1;
     if(name.find("rocket_arm")!=name.npos)return 4;
     if(name.find("enemy_")!=name.npos||name.find("binocular")!=name.npos||name.find("scope")!=name.npos)return 2;
     if(name.find("idroid")!=name.npos||name.find("handheld")!=name.npos||name.find("menu_quad")!=name.npos)return 6;
@@ -163,11 +167,28 @@ void ControlsEditor::rows(const ControlBindings& bindings){
         frame_.rows.push_back({"system.toggle_vr","Immersive VR",frame_.vrEnabled?"On":"Off",false});
         // Keep the common headset visibility choices on the first page, then
         // all remaining switches before the numeric fitting controls.
-        constexpr std::array<std::string_view,10> first{"settings.god_mode","settings.full_body","settings.eyepatch",
+        constexpr std::array<std::string_view,11> first{"settings.god_mode","settings.full_body","settings.body_tracking","settings.eyepatch",
             "settings.cover_assistance","settings.block_firing_near_cover","settings.tracked_weapon_obstruction",
             "settings.enemy_world_markers","settings.binocular_auto_mark","settings.binocular_actor_glow","settings.seated_mode"};
-        for(const auto name:first)
-            frame_.rows.push_back({std::string(name),title(name),bindings.setting(name)>0?"On":"Off",false});
+        for(const auto name:first){
+            const auto value=bindings.setting(name);
+            const char* label=value>0?"On":"Off";
+            if(name=="settings.full_body"&&value>0)label=value==2?"Head + hands IK":"Body tracking";
+            else if(name=="settings.body_tracking"&&value>0){
+                switch(frame_.bodyTracking.state){
+                    case BodyTrackingState::active: label="On (IOBT HIGH)"; break;
+                    case BodyTrackingState::simulated: label="On (Sim IOBT)"; break;
+                    case BodyTrackingState::low_fidelity: label="On (Low fid)"; break;
+                    case BodyTrackingState::inactive: label="On (Waiting)"; break;
+                    case BodyTrackingState::untracked_joint: label="On (Occluded)"; break;
+                    case BodyTrackingState::stale: label="On (Stale)"; break;
+                    case BodyTrackingState::low_confidence: label="On (Low conf)"; break;
+                    case BodyTrackingState::tracker_failed: label="On (Error)"; break;
+                    default: label="On (No IOBT)"; break;
+                }
+            }
+            frame_.rows.push_back({std::string(name),title(name),label,false});
+        }
         for(const bool toggles:{true,false})for(const auto& d:settingDefinitions()){
             const bool toggle=d.minimum==0&&d.maximum==1;
             if(toggle!=toggles||std::find(first.begin(),first.end(),d.name)!=first.end())continue;
@@ -178,14 +199,18 @@ void ControlsEditor::rows(const ControlBindings& bindings){
     }
     for(const auto& d:controlDefinitions())if(d.contexts&context){
         if(frame_.mode==ControlsMode::acc&&d.name.starts_with("gameplay.")&&d.name!="gameplay.equip_binoculars")continue;
+        // CabinTurn reads axes.turn in both smooth and snap mode.
+        if(frame_.mode==ControlsMode::acc&&(d.name=="turn.left"||d.name=="turn.right"))continue;
         if(frame_.mode==ControlsMode::idroid&&d.name.starts_with("menus.")&&d.name=="menus.previous_tab")continue;
         frame_.rows.push_back({std::string(d.name),title(d.name),bindings.label(d.name),false});}
     constexpr std::array<std::pair<std::string_view,uint32_t>,10> axes{{{"axes.move",1u|8u|32u},{"axes.turn",1u|8u|32u|64u},
         {"axes.equipment",2u},{"axes.commands",4u},{"axes.menu",16u},{"axes.map",16u},
         {"axes.vehicle_steering",64u},{"axes.vehicle_pedals",64u},{"axes.native_move",128u},{"axes.native_look",128u}}};
-    for(const auto& [name,modes]:axes)if((modes&context)&&frame_.mode!=ControlsMode::acc)
+    for(const auto& [name,modes]:axes)if(modes&context)
         frame_.rows.push_back({std::string(name),title(name),bindings.label(name),true});
-    if(frame_.mode==ControlsMode::cinematic)for(const auto name:{"axes.move","axes.turn"})
+    // The title panel and cutscene prompts use the menu context, but the
+    // physical rack and free camera also use the ordinary movement sticks.
+    if(frame_.mode==ControlsMode::title||frame_.mode==ControlsMode::cinematic)for(const auto name:{"axes.move","axes.turn"})
         frame_.rows.push_back({name,title(name),bindings.label(name),true});
     frame_.page=std::min(frame_.page,frame_.rows.empty()?0:(frame_.rows.size()-1)/11);
 }
@@ -273,22 +298,34 @@ void ControlsEditor::command(int control,const ControlBindings& bindings){
     ++frame_.revision;
 }
 void ControlsEditor::update(const PhysicalControls& physical,const std::array<Pose,2>& aims,
-    const std::array<bool,2>& tracked,ControlsMode mode,const ControlBindings& bindings,uint64_t now,uint64_t epoch,bool vrEnabled){
-    frame_.physical=physical;frame_.liveMode=mode;frame_.vrEnabled=vrEnabled;
+    const std::array<bool,2>& tracked,ControlsMode mode,const ControlBindings& bindings,uint64_t now,uint64_t epoch,bool vrEnabled,
+    BodyTrackingStatus bodyTracking){
+    const bool bodyStateChanged=frame_.bodyTracking.state!=bodyTracking.state;
+    frame_.physical=physical;frame_.liveMode=mode;frame_.vrEnabled=vrEnabled;frame_.bodyTracking=bodyTracking;
     if(!frame_.visible){if(neutral(physical))frame_.ownsInput=false;return;}
     if(epoch!=epoch_||(!tracked[0]&&!tracked[1])){close();return;}
+    if(frame_.settings&&bodyStateChanged&&frame_.phase==ControlsEditPhase::browse){rows(bindings);++frame_.revision;}
     if(frame_.automatic&&frame_.mode!=mode&&frame_.phase==ControlsEditPhase::browse){frame_.mode=mode;if(!frame_.settings){frame_.page=0;rows(bindings);select(0,bindings);}++frame_.revision;}
     if(frame_.phase==ControlsEditPhase::applying&&editorValue(frame_,bindings)==frame_.proposed){
         rows(bindings);select(frame_.selected,bindings);frame_.status="Applied live. No restart needed.";++frame_.revision;}
     if(!frame_.settings)sandbox_.update(physical,controlsModeContext(frame_.mode),now);
-    const bool match=!frame_.settings&&sandbox_.active(frame_.action);frame_.matched=match;
+    const bool axis=frame_.selected<frame_.rows.size()&&frame_.rows[frame_.selected].axis;
+    const bool match=axis?stickMoved(sandbox_.axis(frame_.action,physical)):!frame_.settings&&sandbox_.active(frame_.action);
+    frame_.matched=match;
     if(match&&!matchHeld_){frame_.status="Binding matched. Game controls remain held while editing.";++frame_.revision;}matchHeld_=match;
     const bool idle=neutral(physical,frame_.touches);
-    if(frame_.phase==ControlsEditPhase::release){if(idle){frame_.phase=ControlsEditPhase::capture;frame_.status="Press your new button or chord, then release.";++frame_.revision;}return;}
+    if(frame_.phase==ControlsEditPhase::release){
+        if(idle){
+            frame_.phase=ControlsEditPhase::capture;
+            frame_.status=axis?"Move one stick, then center it.":"Press your new button or chord, then release.";
+            ++frame_.revision;
+        }
+        return;
+    }
     if(frame_.phase==ControlsEditPhase::capture){
-        if(frame_.rows[frame_.selected].axis){
-            if(std::max(std::abs(physical.leftStick[0]),std::abs(physical.leftStick[1]))>.7f)peak_=1;
-            if(std::max(std::abs(physical.rightStick[0]),std::abs(physical.rightStick[1]))>.7f)peak_=2;
+        if(axis){
+            if(stickMoved(physical.leftStick))peak_=1;
+            if(stickMoved(physical.rightStick))peak_=2;
             if(peak_&&idle)propose(peak_==1?"left_stick":"right_stick",bindings);
         }else {const auto mask=physicalControlMask(physical,frame_.touches);
             if(mask&&std::popcount(mask)>std::popcount(peak_))peak_=mask;

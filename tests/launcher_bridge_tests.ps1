@@ -54,9 +54,15 @@ try {
     Assert ($loaded.state.runtime.'ui.map_control_prompts' -eq '1') 'reviewed Map control labels default on in the launcher runtime snapshot'
     Assert ($loaded.state.runtime.'optics.binocular_native_material' -eq '0') 'unproven binocular scene lighting defaults off in the launcher runtime snapshot'
     $settingRows=@($loaded.state.settings)
-    Assert ($loaded.json -match '"settings"\s*:\s*\[' -and $loaded.state.settings -is [Array] -and $settingRows.Count -eq 71) 'serialized settings field is a flat array containing all 71 setting rows'
+    Assert ($loaded.json -match '"settings"\s*:\s*\[' -and $loaded.state.settings -is [Array] -and $settingRows.Count -eq 91) 'serialized settings field is a flat array containing all 91 setting rows'
+    Assert (@($settingRows | Where-Object { $_.name -eq 'settings.manual_reload' -and $_.value -eq 0 -and $_.max -eq 2 }).Count -eq 1) 'Manual reload is optional with two cycle modes'
+    foreach ($axis in @('x','y','z')) {
+        Assert (@($settingRows | Where-Object { $_.name -eq "settings.ammo_pouch_${axis}_cm" -and $_.value -lt 0 }).Count -eq 1) "Ammo pouch has a signed $axis coordinate"
+    }
+    Assert (@($settingRows | Where-Object { $_.name -eq 'settings.body_tracking' -and $_.value -eq 1 }).Count -eq 1) 'Quest 3 body tracking toggle defaults on in the launcher snapshot'
+    Assert (@($settingRows | Where-Object { $_.name -eq 'settings.hand_throw' -and $_.value -eq 0 }).Count -eq 1) 'hand throwing is available as an opt-in setting'
     $rowsValid=$true
-    if ($loaded.state.settings -isnot [Array] -or $settingRows.Count -ne 71) { $rowsValid=$false }
+    if ($loaded.state.settings -isnot [Array] -or $settingRows.Count -ne 91) { $rowsValid=$false }
     else {
         foreach ($row in $settingRows) {
             $numbers=@($row.value,$row.min,$row.max)

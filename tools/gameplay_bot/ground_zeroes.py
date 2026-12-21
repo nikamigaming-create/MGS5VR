@@ -10,6 +10,7 @@ from contextlib import ExitStack
 from types import SimpleNamespace
 
 from .core import BotFault, atomic_json
+from .idroid import device_orientation
 from .live import channel, digest, load_tool
 
 
@@ -35,6 +36,20 @@ def game_identity(game):
             'dll_sha256': digest(game / 'dinput8.dll'),
             'controls_sha256': digest(game / 'mgs5vr-controls.ini'),
             'config_sha256': digest(game / 'mgs5vr.ini')}
+
+
+def release_inputs(call, held, keep=0):
+    """Release the action's inputs, keeping any earlier supporting grip."""
+    failed = []
+    while len(held) > keep:
+        value = held.pop()
+        try:
+            call('set_controller_input', {**value, 'value': 0., 'auto_release': False})
+        except Exception as error:
+            failed.append((value, error))
+    if failed:
+        held.extend(value for value, _ in failed)
+        raise failed[0][1]
 
 
 def run(args, identity, bindings, events):
@@ -87,19 +102,14 @@ def run(args, identity, bindings, events):
                 raise BotFault('Original GZ process exited')
             return operator.call('openxr_' + name, values, timeout=2. if name == 'set_controller_input' and values.get('value') else 15.)
         def release():
-            failed = []
-            while held:
-                value = held.pop()
-                try:
-                    call('set_controller_input', {**value, 'value': 0., 'auto_release': False})
-                except Exception as error:
-                    failed.append((value, error))
-            if failed:
-                held.extend(value for value, _ in failed)
-                raise failed[0][1]
+            release_inputs(call, held)
+        captures = {}
         def capture(label):
             if recording:
                 recording.check()
+            captures[label] = takes = captures.get(label, 0) + 1
+            if takes > 1:
+                label = f'{label}-{takes}'
             for eye in ('left', 'right'):
                 frame = call('capture_composited_image', {'eye': eye})
                 block = next((b for b in frame.get('content', []) if b.get('type') == 'image'), None)
@@ -153,8 +163,7 @@ def run(args, identity, bindings, events):
                         # viewer. This stages a controller, never the handset.
                         # inverse(wristFromPalm * nativeIdroidLeftBodyInWrist)
                         target = [-.05, -.28, -.65]
-                        grip = [.5997454573, -.3260184535, .5887929104, .4328282143]
-                        rotation = mul(grip, inverse(pair['grip']['orientation']))
+                        rotation = mul(device_orientation(), inverse(pair['grip']['orientation']))
                     for kind, pose in pair.items():
                         offset = rotate(rotation, [a-b for a,b in zip(pose['position'], pair['grip']['position'])])
                         call('set_controller_pose', {**pose,
@@ -189,6 +198,7 @@ def run(args, identity, bindings, events):
                     duration = binding['milliseconds'] / 1000. + .15 if binding['gesture'] == 'hold' else .12
                     if duration > 3:
                         raise BotFault('Binocular zoom hold exceeds bounded action duration')
+                    support_count = len(held)
                     try:
                         for token in binding['inputs']:
                             value = channel(token)
@@ -196,7 +206,7 @@ def run(args, identity, bindings, events):
                             call('set_controller_input', {**value, 'auto_release': True, 'hold_duration': duration + 1.})
                         time.sleep(duration)
                     finally:
-                        release()
+                        release_inputs(call, held, support_count)
                     events.emit('effective_control_action', name=action['name'], binding=binding)
                     time.sleep(1.)
                     capture('zoomed' if optic_action == 'binoculars.zoom' else 'cleared' if optic_action == 'binoculars.clear_mark' else 'action')

@@ -219,7 +219,7 @@ std::optional<Quat> trackedTorsoHeading(Pose viewer,Vec3 handsMidpoint,Quat prim
     return Quat{0,std::sin(yaw*.5f),0,std::cos(yaw*.5f)};
 }
 std::optional<Quat> BodyHeadingState::update(Quat locomotion,Quat view,bool prone,uint64_t time,RigContinuityKey key,
-                                          std::optional<Quat> handHeading){
+                                          std::optional<Quat> handHeading,bool followNeckYaw){
     if(!valid(Pose{locomotion,{}})||!valid(Pose{view,{}})||!time){reset();return {};}
     const auto yaw=[](Quat q){const auto f=rotate(q,{0,0,1}),r=rotate(q,{1,0,0});
         return std::hypot(f.x,f.z)>.001f?std::atan2(f.x,f.z):std::atan2(-r.z,r.x);};
@@ -237,8 +237,10 @@ std::optional<Quat> BodyHeadingState::update(Quat locomotion,Quat view,bool pron
             heading_=wrap(heading_+delta);
         }
         constexpr float neckYaw=.872664626f;
-        const float delta=wrap(look-heading_);
-        heading_=wrap(heading_+delta-std::clamp(delta,-neckYaw,neckYaw));
+        if(followNeckYaw){
+            const float delta=wrap(look-heading_);
+            heading_=wrap(heading_+delta-std::clamp(delta,-neckYaw,neckYaw));
+        }
     }
     locomotion_=base;time_=time;
     return Quat{0,std::sin(heading_*.5f),0,std::cos(heading_*.5f)};
@@ -323,23 +325,64 @@ std::optional<ArmSurface> armHeadClearanceSurface(const ArmPose& arm,Vec3 leftEy
     return dot(upper-upperSurface->point,upperSurface->normal)<dot(lower-lowerSurface->point,lowerSurface->normal)
         ?upperSurface:lowerSurface;
 }
-std::optional<ArmSolution> solveSpine(const ArmPose& native,Pose neckTarget,const ArmSurface* chestSurface){
-    const auto hint=native.elbow.position-native.shoulder.position;
+TrackedUpperBody TrackedUpperBody::inSpace(Pose destinationFromTracking) const {
+    const auto point=[&](Vec3 p){return destinationFromTracking.position+rotate(destinationFromTracking.orientation,p);};
+    return {point(chest),point(neck),{point(shoulders[0]),point(shoulders[1])},
+        {point(elbows[0]),point(elbows[1])}};
+}
+Vec3 trackedElbowHint(Vec3 shoulder,Vec3 wrist,Vec3 elbow,Vec3 fallback){
+    if(length(wrist-shoulder)<.001f)return fallback;
+    const auto axis=unit(wrist-shoulder);
+    const auto upper=elbow-shoulder;
+    const auto bend=upper-axis*dot(upper,axis);
+    // Near a straight arm, millimetres of tracking noise can flip the bend plane.
+    const float weight=std::clamp((length(bend)-.015f)/.035f,0.f,1.f);
+    if(weight==0)return fallback;
+    return fallback*(1.f-weight)+unit(bend)*(std::max(.05f,length(fallback))*weight);
+}
+Pose trackedClavicle(Pose clavicle,const ArmPose& arm,Pose wrist,Vec3 shoulder){
+    const auto native=arm.shoulder.position-clavicle.position;
+    const auto target=shoulder-clavicle.position;
+    if(length(native)<.001f||length(target)<.001f)return clavicle;
+    const auto delta=swing(native,target);
+    const auto axis=Vec3{delta.x,delta.y,delta.z};
+    const float magnitude=length(axis);
+    if(magnitude<.0001f)return clavicle;
+    const float half=std::min(std::atan2(magnitude,delta.w),.18f);
+    const auto rotation=unit(axis)*std::sin(half);
+    const Quat bounded{rotation.x,rotation.y,rotation.z,std::cos(half)};
+    const auto fitted=clavicle.position+rotate(bounded,native);
+    const float reach=length(arm.elbow.position-arm.shoulder.position)+length(arm.wrist.position-arm.elbow.position)-.001f;
+    if(length(wrist.position-fitted)>std::max(reach,length(wrist.position-arm.shoulder.position)))return clavicle;
+    return {turn(bounded,clavicle.orientation),clavicle.position};
+}
+std::optional<ArmSolution> solveSpine(const ArmPose& native,Pose neckTarget,const ArmSurface* chestSurface,
+                                      const TrackedUpperBody* tracking){
+    auto hint=native.elbow.position-native.shoulder.position;
+    if(tracking)hint=trackedElbowHint(native.shoulder.position,neckTarget.position,tracking->chest,hint);
     // Lumbar -> chest -> neck is the anatomical chain. WAIST -> SPINE is
     // an authored 3 mm pivot, not an independently solvable torso segment.
     // The caller retains the pelvis and the lumbar anchor's position.
     auto result=solveArm(native,neckTarget,hint,nullptr,chestSurface);
     if(!result)return {};
     const auto requested=compose(Pose{neckTarget.orientation,{}},inverse(Pose{native.wrist.orientation,{}})).orientation;
-    const auto fit=[&](Pose joint,Vec3 nativeAxis,Vec3 solvedAxis){
+    const auto trackedChest=tracking?basisRotation({1,0,0},{0,1,0},
+        tracking->shoulders[0]-tracking->shoulders[1],tracking->neck-tracking->chest):std::nullopt;
+    const auto fit=[&](Pose joint,Vec3 nativeAxis,Vec3 solvedAxis,std::optional<Quat> observed){
         const auto localAxis=rotate(inverse(Pose{joint.orientation,{}}).orientation,nativeAxis);
-        const auto requestedOrientation=turn(requested,joint.orientation);
-        return basisRotation(localAxis,{0,0,1},solvedAxis,rotate(requestedOrientation,{0,0,1}));
+        const auto nativeForward=rotate(turn(requested,joint.orientation),{0,0,1});
+        auto forward=nativeForward;
+        if(observed){
+            const auto measured=rotate(*observed,{0,0,1});
+            // Keep native posture and visible skin stable when player and actor face far apart.
+            forward=unit(nativeForward+measured*.75f);
+        }
+        return basisRotation(localAxis,{0,0,1},solvedAxis,forward);
     };
     const auto lumbar=fit(native.shoulder,native.elbow.position-native.shoulder.position,
-                         result->pose.elbow.position-result->pose.shoulder.position);
+                         result->pose.elbow.position-result->pose.shoulder.position,std::nullopt);
     const auto chest=fit(native.elbow,native.wrist.position-native.elbow.position,
-                        result->pose.wrist.position-result->pose.elbow.position);
+                        result->pose.wrist.position-result->pose.elbow.position,trackedChest);
     if(!lumbar||!chest)return {};
     result->pose.shoulder.orientation=*lumbar;result->pose.elbow.orientation=*chest;
     return result;
@@ -463,10 +506,46 @@ std::optional<Pose> reachingClavicle(Pose clavicle,const ArmPose& arm,Pose targe
     auto straight=target;straight.position=arm.shoulder.position+ray*(reach/distance);
     const auto fit=solveArm({clavicle,arm.shoulder,straight},target,
         arm.shoulder.position-clavicle.position,nullptr,shoulderSurface);
-    return fit?std::optional<Pose>{fit->pose.shoulder}:std::nullopt;
+    if(fit)return fit->pose.shoulder;
+    if(!shoulderSurface||!valid(clavicle)||!valid(arm.shoulder)||!valid(target)
+       ||!outsideArmSurface(clavicle.position,*shoulderSurface))return {};
+    // At the reach limit the shoulder circle shrinks to a point. If that
+    // point enters the eye capsule, dropping the entire clavicle correction
+    // makes the arm snap back as the user reaches forward. Use the closest
+    // shoulder on the safe part of the clavicle sphere. The real arm IK
+    // below it still owns the wrist and both native segment lengths.
+    const auto rest=arm.shoulder.position-clavicle.position;
+    const auto requested=target.position-clavicle.position;
+    const float radius=length(rest);
+    if(radius<.05f||radius>.35f||length(requested)<.001f)return {};
+    const auto n=unit(shoulderSurface->normal);
+    const float offset=dot(shoulderSurface->point-clavicle.position,n)+shoulderSurface->clearance;
+    if(offset>radius)return {};
+    auto closest=unit(requested)*radius;
+    if(dot(closest,n)<offset){
+        auto tangent=requested-n*dot(requested,n);
+        if(length(tangent)<.0001f)tangent=rest-n*dot(rest,n);
+        if(length(tangent)<.0001f)tangent=cross(n,std::abs(n.y)<.8f?Vec3{0,1,0}:Vec3{1,0,0});
+        closest=n*offset+unit(tangent)*std::sqrt(std::max(0.f,radius*radius-offset*offset));
+    }
+    return Pose{turn(swing(rest,closest),clavicle.orientation),clavicle.position};
 }
-std::optional<GroundedLegSolution> solveGroundedLeg(const ArmPose& native,Pose contact){
-    const auto leg=solveArm(native,contact,native.elbow.position-native.shoulder.position);
+std::optional<GroundedLegSolution> solveGroundedLeg(const ArmPose& native,Pose contact,
+    const ArmSurface* kneeFloor,Vec3 outward){
+    auto hint=native.elbow.position-native.shoulder.position;
+    if(kneeFloor&&length(outward)>.01f){
+        // A near-vertical pole is ambiguous at kneeling contact. Bias the
+        // free tangent outward so it cannot switch sides through the pelvis.
+        const auto ray=contact.position-native.shoulder.position;
+        const auto tangent=cross(ray,kneeFloor->normal);
+        if(length(tangent)>.0001f){
+            auto side=unit(tangent);
+            if(dot(side,outward)<0)side=side*-1.f;
+            if(std::abs(dot(side,unit(outward)))>.55f)
+                hint=hint+side*std::max(0.f,.035f-dot(hint,side));
+        }
+    }
+    const auto leg=solveArm(native,contact,hint,nullptr,kneeFloor);
     return leg?std::optional<GroundedLegSolution>{{*leg,1.f}}:std::nullopt;
 }
 std::optional<Vec3> groundedPelvisShift(const ArmPose& spine,Pose neck,
@@ -590,6 +669,199 @@ std::optional<PointThrow> pointThrow(Pose renderedPalm,Pose gripFromAim,Vec3 nat
     const float length=std::sqrt(dot(direction,direction));
     if(!std::isfinite(length)||length<.9f||length>1.1f)return {};
     return PointThrow{renderedPalm.position,direction*(speed/length)};
+}
+Pose articulatedFieldNeck(Pose neutral,Pose eye,Vec3 lumbar,float reach,Vec3 gaze,Vec3 travel,
+                          const TrackedUpperBody* tracking){
+    if(!valid(neutral)||!valid(eye)||!valid(Pose{{},lumbar})||!valid(Pose{{},travel})
+       ||!valid(Pose{{},gaze})||!std::isfinite(reach)||reach<.15f||reach>.85f)return neutral;
+    const Vec3 fromEye=neutral.position-eye.position;
+    const float radius=length(fromEye);
+    if(radius<.07f||radius>.3f||length(neutral.position-lumbar)>reach+.0002f)return neutral;
+    const auto left=rotate(eye.orientation,{1,0,0});
+    const auto up=rotate(eye.orientation,{0,1,0});
+    const auto forward=rotate(eye.orientation,{0,0,1});
+    const float down=std::clamp((-dot(gaze,up)-.24f)/.53f,0.f,1.f);
+    // Let the neck tilt about the anatomical eye. Moving the collar in
+    // lockstep with the HMD puts it on the sight line to one's own hip.
+    // This is a viewer-relative tilt only. It never drives the waist.
+    // The horizontal projection tends to zero when looking straight down.
+    // Use a bounded bearing so the collar can still follow a real side lean
+    // without flipping as the viewer crosses vertical. A look back along
+    // the crouched thigh needs more lateral room than a glance forwards.
+    const float lateral=dot(travel,left);
+    const float bearing=dot(gaze,left)/std::max(.46f,std::hypot(dot(gaze,left),dot(gaze,forward)));
+    const float overHip=std::clamp(down*(1.f-dot(gaze,forward)),0.f,1.f);
+    float sideways=-.65f*lateral-.142f*down*dot(gaze,left);
+    float back=.30f*dot(travel,forward)+.013f*down;
+    float limit=.135f,minCosine=.8f;
+    if(!tracking){
+        sideways-=overHip*(.22f*lateral+.077f*bearing);
+        limit+=.063f*overHip;
+        minCosine-=.07f*overHip;
+    }
+    if(tracking&&valid(Pose{{},tracking->neck})){
+        const auto delta=tracking->neck-neutral.position;
+        if(length(delta)<.32f){
+            sideways=.25f*sideways+.75f*dot(delta,left);
+            back=.25f*back-.75f*dot(delta,forward);
+        }
+    }
+    const auto offset=left*std::clamp(sideways,-limit,limit)-forward*std::clamp(back,-.034f,.055f);
+    if(dot(offset,offset)<1.e-8f)return neutral;
+    const auto rotated=[&](float amount){
+        const auto v=fromEye+offset*amount;
+        return length(v)>.01f?unit(v)*radius:fromEye;
+    };
+    const auto inside=[&](Vec3 v){
+        return dot(v,fromEye)>minCosine*radius*radius&&length(eye.position+v-lumbar)<=reach;
+    };
+    Vec3 result=rotated(1);
+    if(!inside(result)){
+        float low=0,high=1;
+        for(int i=0;i<10;++i){
+            const float t=.5f*(low+high);
+            if(inside(rotated(t)))low=t;else high=t;
+        }
+        result=rotated(low);
+    }
+    return {turn(swing(fromEye,result),neutral.orientation),eye.position+result};
+}
+std::optional<FieldPosture> fieldPostureAtEye(Vec3 pelvis,Vec3 eye,Vec3 up,bool crouched,
+        const std::array<ArmPose,2>& legs,Vec3 headTravel){
+    const auto spine=eye-pelvis;
+    const float span=length(spine),height=dot(spine,up);
+    if(!valid(Pose{{},eye})||!valid(Pose{{},pelvis})||!valid(Pose{{},up})||!valid(Pose{{},headTravel})
+       ||std::abs(dot(up,up)-1.f)>.003f
+       ||span<.25f||span>.95f||height<=0)return {};
+    const auto lean=spine-up*height;
+    // The low stealth crouch has the eye only ~78 cm off the ground.
+    // Making its spine upright lowered the hip to ankle height, folding
+    // the knee above the hip and pointing the holster at the floor.
+    // Reserve the supporting leg's vertical travel before fitting posture.
+    // A lifted swing foot must not force the other leg off the floor.
+    float availableDrop=0.f;
+    for(const auto& leg:legs){
+        if(!valid(leg.shoulder)||!valid(leg.elbow)||!valid(leg.wrist))return {};
+        const auto thigh=leg.elbow.position-leg.shoulder.position;
+        const auto shin=leg.wrist.position-leg.elbow.position;
+        const float reach=length(thigh)+length(shin);
+        if(reach<.25f||reach>1.4f)return {};
+        availableDrop=std::max(availableDrop,-dot(thigh+shin,up)-reach/3.f);
+    }
+    const float maxHeight=std::min(span,height+availableDrop);
+    const float minLean=std::sqrt(std::max(0.f,span*span-maxHeight*maxHeight));
+    const float desired=std::max(minLean,span*(crouched?.34f:.20f));
+    const auto centered=length(lean)>desired?unit(lean)*desired:lean;
+    const auto travel=headTravel-up*dot(headTravel,up);
+    auto horizontal=centered+travel;
+    const float limit=std::max(length(centered),span*(crouched?.95f:.70f));
+    if(length(horizontal)>limit)horizontal=unit(horizontal)*limit;
+    if(minLean>.001f&&length(lean)>.001f){
+        // minLean bounds the length of the horizontal spine projection.
+        // Counting only its forward component pushes the entire waist
+        // backwards as the user leans out over a thigh. Keep the observed
+        // lateral travel, then solve only the remaining forward distance.
+        // A deep lean through the waist must never reverse the authored bend.
+        const auto axis=unit(lean);
+        const float along=dot(horizontal,axis);
+        if(along<minLean){
+            const auto lateral=horizontal-axis*along;
+            const float forward=std::max({along,minLean*.72f,
+                std::sqrt(std::max(0.f,minLean*minLean-dot(lateral,lateral)))});
+            const float room=std::sqrt(std::max(0.f,limit*limit-forward*forward));
+            horizontal=axis*forward+(length(lateral)>room?unit(lateral)*room:lateral);
+        }
+    }
+    const auto fitted=horizontal+up*std::sqrt(std::max(0.f,span*span-dot(horizontal,horizontal)));
+    const auto rotation=swing(spine,fitted);
+    // The incoming skeleton already translated with the tracked eye.
+    // Keep both authored ankle contacts in place as that eye leans.
+    return FieldPosture{{rotation,eye-rotate(rotation,eye)},lean-centered-travel};
+}
+HolsterView holsterView(Pose chest,Vec3 neck,Vec3 shoulder,const std::array<Vec3,2>& eyes,
+                        Vec3 gaze,Vec3 grip,bool crouched,bool tracked){
+    HolsterView result{chest};
+    const auto center=(eyes[0]+eyes[1])*.5f;
+    const auto ray=grip-center,spine=neck-chest.position,arm=shoulder-chest.position;
+    if(!valid(chest)||!valid(Pose{{},gaze})||!valid(Pose{{},eyes[0]})||!valid(Pose{{},eyes[1]})
+       ||!valid(Pose{{},neck})||!valid(Pose{{},shoulder})||!valid(Pose{{},grip})
+       ||length(ray)<.25f||length(ray)>1.25f||length(spine)<.08f||length(spine)>.5f
+       ||length(arm)<.08f||length(arm)>.5f||length(gaze)<.9f)return result;
+    // In a low crouch the thigh sits behind the eye. The wearer can see
+    // the pistol in the lower part of the lens well before looking straight
+    // at the grip. Waiting for centre fixation puts the sleeve in the way.
+    const float alignment=dot(unit(ray),unit(gaze));
+    const float t=std::clamp(crouched?(alignment-.53f)/.36f:(alignment-.78f)/.19f,0.f,1.f);
+    if(t==0)return result;
+    result.elbowBias=t*t*(3.f-2.f*t);
+    if(!crouched)return result;
+    // In the low crouch the shoulder can cross both sight lines. Measure
+    // the nearest point on the collar perpendicular to each eye-to-grip ray.
+    const auto clearance=[&](Vec3 offset){
+        float nearest=1.f;
+        for(const auto eye:eyes){
+            const auto v=unit(grip-eye);
+            const auto start=chest.position-eye;
+            const auto a=start-v*dot(start,v),b=offset-v*dot(offset,v);
+            const float f=std::clamp(-dot(a,b)/std::max(1.e-8f,dot(b,b)),0.f,1.f);
+            const float along=dot(start+offset*f,v);
+            if(along>0&&along<length(grip-eye))nearest=std::min(nearest,length(a+b*f));
+        }
+        return nearest;
+    };
+    const float before=clearance(arm);
+    if(before>=.19f)return result;
+    const auto axis=unit(spine);
+    const auto twist=[&](float amount){
+        const auto v=axis*std::sin(amount*.5f);
+        return Quat{v.x,v.y,v.z,std::cos(amount*.5f)};
+    };
+    // Taper at the edge of the view and when the collar already clears it.
+    // Keep tracked shoulders close to observations. Their measured positions
+    // and elbow hints still feed the final clavicle and arm solves.
+    const float angle=(tracked?.19f:.56f)*result.elbowBias*std::clamp((.19f-before)/.084f,0.f,1.f);
+    const float improvement=clearance(rotate(twist(angle),arm))-before;
+    const auto correction=twist(angle*std::clamp(improvement/.025f,0.f,1.f));
+    if(clearance(rotate(correction,arm))>before)
+        result.chest.orientation=turn(correction,chest.orientation);
+    return result;
+}
+Pose holsterClavicle(Pose clavicle,const ArmPose& arm,Pose wrist,const std::array<Vec3,2>& eyes,
+                     Vec3 grip,float inspection){
+    if(!std::isfinite(inspection)||inspection<=0||!valid(clavicle)||!valid(arm.shoulder)||!valid(arm.elbow)
+       ||!valid(arm.wrist)||!valid(wrist)||!valid(Pose{{},grip})
+       ||!valid(Pose{{},eyes[0]})||!valid(Pose{{},eyes[1]}))return clavicle;
+    const auto shoulder=arm.shoulder.position;
+    const auto center=(eyes[0]+eyes[1])*.5f;
+    if(length(grip-center)<.25f||length(grip-center)>1.25f||length(eyes[1]-eyes[0])>.1f)return clavicle;
+    const auto rejection=[&](Vec3 eye,Vec3 point){
+        const auto v=grip-eye;
+        return point-eye-v*std::clamp(dot(point-eye,v)/dot(v,v),0.f,1.f);
+    };
+    const auto away=rejection(center,shoulder);
+    const float nearest=std::min(length(rejection(eyes[0],shoulder)),length(rejection(eyes[1],shoulder)));
+    if(nearest>=.19f||length(away)<.02f)return clavicle;
+    // Only used without shoulder tracking. Roll the clavicle at its real
+    // pivot within the same angular and wrist-reach limits as tracked IK.
+    const float step=std::min(.058f,.19f-nearest)*std::min(1.f,inspection);
+    const auto fitted=trackedClavicle(clavicle,arm,wrist,shoulder+unit(away)*step);
+    const auto end=compose(compose(fitted,inverse(clavicle)),arm.shoulder).position;
+    for(const auto eye:eyes)
+        if(length(rejection(eye,end))<=length(rejection(eye,shoulder)))return clavicle;
+    return fitted;
+}
+std::optional<Pose> thighHolster(Vec3 leftHip,Vec3 rightHip,Vec3 rightKnee){
+    const auto thigh=rightHip-rightKnee;
+    const auto across=rightHip-leftHip;
+    if(length(thigh)<.12f||length(thigh)>.8f||length(across)<.04f)return {};
+    const auto y=unit(thigh);
+    const auto lateral=across-y*dot(across,y);
+    if(length(lateral)<.025f)return {};
+    const auto x=unit(lateral),z=cross(x,y);
+    // Set the mouth just above mid-thigh. The drop and forward cant keep
+    // the grip below the right cargo row at a natural resting reach.
+    const auto p=rightHip-thigh*.455f+x*.119f-z*.092f;
+    return nativeAffinePose({x.x,x.y,x.z,0,y.x,y.y,y.z,0,z.x,z.y,z.z,0,p.x,p.y,p.z,1});
 }
 std::optional<Pose> nativeAffinePose(const std::array<float,16>& m){
     for(float f:m)if(!std::isfinite(f))return {};

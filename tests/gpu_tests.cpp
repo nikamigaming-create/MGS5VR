@@ -66,6 +66,75 @@ static bool readyEventually(TextureMailbox& mailbox,ID3D11DeviceContext* produce
         describeCompletion(*mailbox.latest(),slot,producer);}
     return false;
 }
+static void checkStereoPrefilter(Device& producer,Device& reader,TextureMailbox& mailbox,TextureConsumer& consumer){
+    auto left=texture(producer,16,12),right=texture(producer,16,12);
+    const float red[]{1,0,0,1},green[]{0,1,0,1};
+    const std::array<unsigned char,4> redBytes{255,0,0,255},greenBytes{0,255,0,255};
+    const auto publish=[&](uint64_t sequence,uint64_t leftTime,uint64_t rightTime,StereoDeliveryOwner owner={}){
+        constexpr EyeFov fov{-.9f,.9f,.9f,-.9f};
+        std::array<EyeFrame,2> pair{};
+        for(uint32_t eye=0;eye<2;++eye){
+            pair[eye]={EyeView{Pose{{},{eye ? .032f : -.032f,0,0}},fov},sequence,sequence+100,7,
+                       eye?rightTime:leftTime,eye,true,true,fov};
+            pair[eye].delivery=owner;
+        }
+        require(mailbox.publishStereo({left.Get(),right.Get()},producer.context.Get(),pair),
+            "publish a timed eye pair");
+    };
+    clear(producer,left.Get(),red);clear(producer,right.Get(),green);
+    publish(1,850,850);
+    const auto channel=mailbox.latest();
+    const auto drain=[&]{
+        for(int n=0;n<100&&slotsIn(channel,TextureSlotState::free)!=textureMailboxSlots;++n){
+            consumer.poll();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        require(slotsIn(channel,TextureSlotState::free)==textureMailboxSlots,"every acknowledged slot returns to the producer");
+    };
+    require(readyEventually(mailbox,producer.context.Get(),1)&&consumer.consume(channel,1000),
+        "the 150 ms admission boundary still copies both eyes");
+    const auto retained=consumer.frame();
+    drain();
+    clear(producer,left.Get(),green);clear(producer,right.Get(),red);
+    uint64_t sequence=1;
+    constexpr std::array<std::array<uint64_t,2>,3> rejectedTimes{{{949,950},{950,949},{1101,1100}}};
+    for(const auto& times:rejectedTimes){
+        for(size_t n=0;n<textureMailboxSlots;++n)publish(++sequence,times[0],times[1]);
+        require(readyEventually(mailbox,producer.context.Get(),textureMailboxSlots)&&!consumer.consume(channel,1100),
+            "one expired or future eye disqualifies the newest pair even under full queue pressure");
+        require(slotsIn(channel,TextureSlotState::consumerPending)==textureMailboxSlots,
+            "skipped copies still await keyed release and real completion on every slot");
+        require(consumer.frame()==retained&&consumer.eyes()[0].sourceSequence==1&&consumer.eyes()[1].sampleTime==850
+            &&pixel(reader,consumer.texture(),0,0,0)==redBytes&&pixel(reader,consumer.texture(),0,0,1)==greenBytes,
+            "a discarded stereo transaction cannot overwrite cache pixels or their original poses");
+        drain();
+    }
+    publish(++sequence,1100,1100);
+    require(readyEventually(mailbox,producer.context.Get(),1)&&consumer.consume(channel,1101)
+        &&consumer.eyes()[1].sourceSequence==sequence&&consumer.frame().sequence>retained.sequence
+        &&pixel(reader,consumer.texture(),0,0,0)==greenBytes&&pixel(reader,consumer.texture(),0,0,1)==redBytes,
+        "fresh stereo resumes after stale transactions release the full mailbox");
+    drain();
+    constexpr StereoDeliveryOwner owner{11,22,3,4,1,true};
+    clear(producer,left.Get(),red);clear(producer,right.Get(),green);
+    publish(++sequence,1110,1110,owner);
+    require(readyEventually(mailbox,producer.context.Get(),1)&&consumer.consume(channel,1390)
+        &&consumer.eyes()[0].delivery==owner&&consumer.eyes()[1].delivery==owner
+        &&consumer.eyes()[1].sampleTime==1110&&consumer.eyes()[0].sourceSequence==sequence
+        &&pixel(reader,consumer.texture(),0,0,0)==redBytes&&pixel(reader,consumer.texture(),0,0,1)==greenBytes,
+        "a delayed GZ transfer preserves both eye slices and their exact owner through GPU completion");
+    drain();
+    const auto joined=consumer.frame();
+    publish(++sequence,1391,1391,owner);
+    require(readyEventually(mailbox,producer.context.Get(),1)&&!consumer.consume(channel,1892)
+        &&consumer.frame()==joined&&consumer.eyes()[1].sampleTime==1110,
+        "a GZ draw that missed the delivery deadline cannot advance the cached pair");
+    drain();
+    clear(producer,left.Get(),green);
+    require(mailbox.publish(left.Get(),producer.context.Get())&&readyEventually(mailbox,producer.context.Get(),1)
+        &&consumer.consume(mailbox.latest(),1900)&&pixel(reader,consumer.texture(),0,0)==greenBytes,
+        "untimed mono loading and menu frames bypass the stereo prefilter");
+}
 int main(){try{
     Device producer,reader;TextureMailbox mailbox;TextureConsumer consumer(reader.device.Get());
     const bool producerFences=supportsFences(producer),consumerFences=supportsFences(reader);
@@ -191,6 +260,16 @@ int main(){try{
     const auto filtered=pixel(reader,onePixel.Get(),0,0);
     require(filtered[0]>=186&&filtered[0]<=190&&filtered[1]==filtered[0]&&filtered[2]==filtered[0]&&filtered[3]==255,
         "supersampled text contrast filters in linear light and returns display-encoded pixels");
+    ComPtr<ID3D11Texture2D> stereoChecker;
+    checkHr(producer.device->CreateTexture2D(&checkerDesc,&checkerData,&stereoChecker),"Create stereo checker");
+    require(mailbox.publishStereo({stereoChecker.Get(),stereoChecker.Get()},producer.context.Get(),eyes),
+        "publish display-encoded stereo checker");
+    require(consumeEventually(consumer,mailbox,producer.context.Get()),"receive stereo checker");
+    D3D11_TEXTURE2D_DESC directDesc{};
+    consumer.texture()->GetDesc(&directDesc);
+    require(directDesc.Format==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,"stereo cache supports direct linear-light filtering");
+    resampler.copy(reader.context.Get(),consumer.texture(),1,onePixel.Get());
+    require(pixel(reader,onePixel.Get(),0,0)==filtered,"direct eye slice and single-image copy give identical filtered bytes");
     checkerDesc.Width=checkerDesc.Height=1;checkerDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;checkerDesc.BindFlags=D3D11_BIND_RENDER_TARGET;
     ComPtr<ID3D11Texture2D> srgbOutput;checkHr(reader.device->CreateTexture2D(&checkerDesc,nullptr,&srgbOutput),"Create runtime sRGB output fixture");
     resampler.copy(reader.context.Get(),checkerSource.Get(),0,srgbOutput.Get());
@@ -275,7 +354,8 @@ int main(){try{
     // Force compatibility independently on each owner. Fence/event selection is
     // internal capability policy, not a user setting or a weaker ownership gate.
     using Preference=TextureCompletionPreference;
-    constexpr std::array<std::array<Preference,2>,3> combinations{{
+    constexpr std::array<std::array<Preference,2>,4> combinations{{
+        {Preference::preferFence,Preference::preferFence},
         {Preference::eventOnly,Preference::eventOnly},
         {Preference::preferFence,Preference::eventOnly},
         {Preference::eventOnly,Preference::preferFence}}};
@@ -305,6 +385,7 @@ int main(){try{
         require(!receiver.consume(compatible.latest())&&!receiver.frame().sequence&&!receiver.texture(),"null invalidation clears either backend's retained cache");
         require(compatible.publishStereo({left.Get(),right.Get()},producer.context.Get(),eyes),"either completion backend recovers after retirement");
         require(consumeEventually(receiver,compatible,producer.context.Get())&&receiver.frame().epoch!=previous.epoch,"mixed completion reset cannot resurrect an old epoch");
+        checkStereoPrefilter(producer,reader,compatible,receiver);
     }
     std::cout<<checks<<" real D3D11 checks passed across two hardware devices. No headset proof implied.\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

@@ -9,7 +9,7 @@ param(
     [ValidateSet('baseline','display')][string]$ProducerPacingTest='baseline',
     [ValidateRange(30,1200)][int]$ProducerPacingTestSeconds=900
 )
-# Ask the existing Steam client to launch its owned game. A temporary per-game
+# Use the existing Steam client and the owned game. A temporary per-game
 # runtime lease avoids Steam's inherited environment. No Steam restart,
 # desktop/focus/window manipulation or global XR changes.
 $ErrorActionPreference='Stop'
@@ -63,13 +63,16 @@ if(Test-Path -LiteralPath $mgsRecordPath){
 $mgsLease=New-MgsRuntimeConfigLease -GameExe $mgsExe -RuntimeManifest $mgsManifest -OperatorDir $mgsLayer -OperatorPort $OperatorPort -TrackingFaultTest:$TrackingFaultTest -IdroidUiBoundaryTrace:$IdroidUiBoundaryTrace -CameraEvidenceDir $CameraEvidenceDir -ProducerPacingTest $ProducerPacingTest -ProducerPacingTestSeconds $ProducerPacingTestSeconds
 $mgsRecord=@{schema=3;launchMethod='steam_cli';pid=$mgsSteam.Id;started_utc=$mgsSteam.StartTime.ToUniversalTime().ToString('o');runtime=$mgsManifest;operator=$mgsLayer;gameExe=$mgsExe;runtimeConfigLease=$mgsLease;game=$null;ownedRuntimeProcesses=@()}
 function Write-MgsTestRecord { [IO.File]::WriteAllText($mgsRecordPath,($mgsRecord|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false)) }
-try { Write-MgsTestRecord }
+try {
+    Write-MgsTestRecord
+    $mgsLaunchUtc=[DateTime]::UtcNow
+    $mgsDirect=Start-MgsSimulatorGame -SteamExe $mgsSteam.Path -GameExe $mgsExe -AppId $mgsAppId
+    if($mgsDirect){$mgsRecord.launchMethod='direct'}
+}
 catch {
     Restore-MgsRuntimeConfigLease -Lease $mgsLease -GameExe $mgsExe
     throw
 }
-$mgsLaunchUtc=[DateTime]::UtcNow
-Start-Process -FilePath $mgsSteam.Path -ArgumentList '-applaunch',$mgsAppId -WindowStyle Hidden
 $mgsDeadline=[DateTime]::UtcNow.AddSeconds(40)
 do{
     if(!$mgsRecord.game){
@@ -80,6 +83,9 @@ do{
         # that root identity; runtime ownership follows its descendant tree.
         $mgsRoots=@($mgsRows | Where-Object { $_.ParentProcessId -notin @($mgsRows.ProcessId) })
         if($mgsRoots.Count -gt 1){throw 'Multiple new MGSV owners appeared; refusing ambiguous session ownership.'}
+        if($mgsDirect -and ($mgsDirect.HasExited -or ($mgsRoots.Count -eq 1 -and $mgsRoots[0].ProcessId -ne $mgsDirect.Id))){
+            throw 'The directly launched game process is no longer the verified GZ owner.'
+        }
         if($mgsRoots.Count -eq 1){$mgsRecord.game=ConvertTo-MgsProcessIdentity $mgsRoots[0];Write-MgsTestRecord}
     }
     if(!$mgsRecord.game){Start-Sleep -Milliseconds 250;continue}

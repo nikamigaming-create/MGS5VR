@@ -1,10 +1,13 @@
 #include "mgs5vr/cabin_props.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace mgs5vr {
 namespace {
 constexpr Quat flat{-.70710678f,0,0,.70710678f};
+constexpr float pullRange=2.6f;
+constexpr Vec3 cabinMin{-.95f,-2.70f,-1.34f},cabinMax{.95f,0,2.4f};
 Pose rigid(Pose pose){
     auto& q=pose.orientation;
     const double n=std::sqrt(double(q.x)*q.x+double(q.y)*q.y+double(q.z)*q.z+double(q.w)*q.w);
@@ -24,6 +27,39 @@ float distanceBox(Vec3 point,const CabinTape& tape){
     return dot(delta,delta);
 }
 float length(Vec3 p){return std::sqrt(dot(p,p));}
+// Conservative approximation in the same measured room coordinates used
+// by the loose props. Raised support surfaces and the hull limit the pull.
+bool clearCabinPath(Vec3 from,Vec3 to,Vec3 half={}){
+    const auto delta=to-from;
+    if(dot(delta,delta)>16.f)return false;
+    const auto steps=std::max(1,static_cast<int>(std::ceil(length(delta)/.025f)));
+    for(int i=0;i<=steps;++i){
+        const auto p=from+delta*(static_cast<float>(i)/static_cast<float>(steps));
+        if(p.x<cabinMin.x+half.x-.003f||p.x>cabinMax.x-half.x+.003f
+            ||p.z<cabinMin.z+half.z-.003f||p.z>cabinMax.z-half.z+.003f
+            ||p.y<cabinNativeSupportHeight(p)+half.y-.021f)return false;
+    }
+    return true;
+}
+float aimDistance(Pose aim,const CabinPullTarget& prop){
+    const auto local=compose(inverse(prop.pose),aim);
+    const auto v=rotate(local.orientation,{0,0,-1});
+    const std::array<float,3> p{local.position.x,local.position.y,local.position.z};
+    const std::array<float,3> d{v.x,v.y,v.z};
+    const std::array<float,3> h{prop.half.x+.035f,prop.half.y+.035f,prop.half.z+.035f};
+    float first=0,last=pullRange;
+    constexpr float miss=std::numeric_limits<float>::infinity();
+    for(size_t axis=0;axis<3;++axis){
+        if(std::abs(d[axis])<.0001f){
+            if(std::abs(p[axis])>h[axis])return miss;
+            continue;
+        }
+        const float a=(-h[axis]-p[axis])/d[axis],b=(h[axis]-p[axis])/d[axis];
+        first=std::max(first,std::min(a,b));last=std::min(last,std::max(a,b));
+        if(first>last)return miss;
+    }
+    return first;
+}
 Vec3 cross(Vec3 a,Vec3 b){return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};}
 Vec3 angularVelocity(Quat before,Quat after,float dt){
     auto q=compose(Pose{after,{}},inverse(Pose{before,{}})).orientation;
@@ -74,7 +110,7 @@ bool contact(const CabinTape& a,const CabinTape& b,Vec3& normal,float& penetrati
 bool dynamic(const CabinTape& tape){return tape.hand<0&&tape.state!=CabinTapeState::seated&&tape.state!=CabinTapeState::ejecting&&tape.state!=CabinTapeState::presented;}
 void playerContact(CabinTape& tape,const CabinLayout& layout){
     CabinTape player;player.pose=layout.player;Vec3 normal{};float penetration{};
-    if(contact(tape,player,normal,penetration,{.0555f,.047f,.0162f})){
+    if(contact(tape,player,normal,penetration,cabinNativePlayerHalf)){
         tape.pose.position=tape.pose.position-normal*(penetration+.0001f);
         const float into=dot(tape.velocity,normal);if(into>0)tape.velocity=tape.velocity-normal*(1.12f*into);
     }
@@ -86,10 +122,136 @@ void supportContacts(CabinTape& tape,const CabinLayout& layout){
             const float into=dot(tape.velocity,normal);if(into>0)tape.velocity=tape.velocity-normal*(1.12f*into);
         }
 }
+Quat seatedRotation(Quat relative) noexcept {
+    const auto axis=rotate(relative,{1,0,0});
+    const auto face=rotate(relative,{0,0,1});
+    return face.z<0?(axis.x<0?Quat{0,1,0,0}:Quat{1,0,0,0})
+                   :(axis.x<0?Quat{0,0,1,0}:Quat{});
+}
+float ramp(float value) noexcept {
+    const float x=std::clamp(value,0.f,1.f);
+    return x*x*(3.f-2.f*x);
+}
+void placeHeldTape(CabinTape& tape,Pose pose,const CabinLayout& layout,bool allowGuide) noexcept {
+    tape.pose=rigid(pose);
+    tape.state=CabinTapeState::held;
+    if(allowGuide){
+        const auto relative=compose(inverse(layout.slot),tape.pose);
+        const auto normal=rotate(relative.orientation,{0,0,1});
+        const auto longAxis=rotate(relative.orientation,{1,0,0});
+        const auto p=relative.position;
+        const float agreement=std::min(std::abs(normal.z),std::abs(longAxis.x));
+        const bool aligned=std::abs(p.x)<.040f&&p.y>-.092f&&p.y<.045f
+            &&std::abs(p.z)<.090f&&agreement>.76f;
+        if(aligned){
+            // Taper all correction to zero at every entry boundary. The hand
+            // still supplies depth. Never roll a sideways tape into the deck.
+            const float capture=ramp((.040f-std::abs(p.x))/.016f)
+                *ramp((.045f-std::abs(p.y))/.018f)*ramp((.052f-std::abs(p.z))/.034f)
+                *ramp((agreement-.76f)/.13f);
+            const auto angle=blendRotation(relative.orientation,seatedRotation(relative.orientation),.58f*capture);
+            const float lateral=1-.83f*capture;
+            tape.pose=compose(layout.slot,Pose{angle,{p.x*lateral,p.y*lateral,p.z}});
+            tape.state=CabinTapeState::guiding;
+            return;
+        }
+    }
+    const auto e=extent(tape.pose);
+    const auto p=compose(inverse(layout.seat),tape.pose).position;
+    if(std::abs(p.x)<layout.seatHalf.x&&std::abs(p.z)<layout.seatHalf.z&&p.y+e.y>-layout.seatHalf.y)
+        tape.pose.position.y=std::max(tape.pose.position.y,layout.seat.position.y+layout.seatHalf.y+e.y);
+    playerContact(tape,layout);
+}
+}
+bool cabinTapeAtLatch(const CabinTape& tape,const CabinLayout& layout) noexcept {
+    if(tape.state!=CabinTapeState::guiding)return false;
+    const auto relative=compose(inverse(layout.slot),tape.pose);
+    return std::abs(relative.position.x)<.021f&&std::abs(relative.position.y)<.030f
+        &&std::abs(relative.position.z)<.035f
+        &&std::abs(rotate(relative.orientation,{0,0,1}).z)>.89f
+        &&std::abs(rotate(relative.orientation,{1,0,0}).x)>.89f;
+}
+void joinCabinTape(CabinTape& tape,const CabinBenchFrame& bench,Pose solvedPalm) noexcept {
+    if(tape.hand<0||tape.hand>1||tape.state==CabinTapeState::pulling||!valid(solvedPalm))return;
+    const auto& grip=bench.grips[tape.hand];
+    const auto solvedGrip=compose(solvedPalm,inverse(grip.palmInGrip));
+    placeHeldTape(tape,compose(solvedGrip,grip.tapeInGrip),bench.layout,grip.allowGuide);
+}
+CabinTapeContact cabinTapeContact(const CabinBenchFrame& bench,size_t side,Pose input,Pose solved) noexcept {
+    if(side>=bench.grips.size()||!valid(input)||!valid(solved))return {};
+    for(size_t i=0;i<bench.tapes.size();++i){
+        const auto& tape=bench.tapes[i];
+        if(tape.hand!=static_cast<int>(side)||tape.state==CabinTapeState::pulling)continue;
+        const auto target=compose(input,bench.grips[side].palmInGrip);
+        return {compose(solved,inverse(target)),bench.grips[side].acquiredAt,static_cast<int>(i),
+            cabinTapeAtLatch(tape,bench.layout)};
+    }
+    return {};
+}
+std::optional<CabinPropId> CabinPullGesture::update(Pose grip,Pose aim,float squeeze,bool available,
+    std::span<const CabinPullTarget> props,uint64_t now,bool& lockPulse){
+    lockPulse=false;
+    if(!available||!valid(grip)||!valid(aim)||!std::isfinite(squeeze)
+        ||(last_&&(now<=last_||now-last_>120))) *this={};
+    last_=now;
+    if(!available||!valid(grip)||!valid(aim)||!std::isfinite(squeeze))return {};
+    if(squeeze<=.25f){armed_=true;target_.reset();return {};}
+    if(!target_&&armed_&&squeeze>.55f){
+        armed_=false;
+        float closest=pullRange;
+        for(const auto& prop:props){
+            const auto delta=prop.pose.position-grip.position;
+            if(!valid(prop.pose)||length(delta)<.24f||length(delta)>pullRange)continue;
+            const auto hit=aimDistance(aim,prop);
+            if(hit>=closest||!clearCabinPath(aim.position,prop.pose.position))continue;
+            closest=hit;target_=prop.id;
+            back_=delta*(-1.f/length(delta));
+        }
+        if(target_){start_=grip.position;started_=now;lockPulse=true;}
+        return {};
+    }
+    if(!target_)return {};
+    const auto prop=std::find_if(props.begin(),props.end(),[&](const auto& p){return p.id==*target_;});
+    const auto delta=grip.position-start_;
+    const float back=dot(delta,back_);
+    const auto sideways=delta-back_*back;
+    if(prop==props.end()||now-started_>420||back<-.07f||dot(sideways,sideways)>.12f*.12f){
+        target_.reset();return {};
+    }
+    if(back<.105f||back<.60f*static_cast<float>(now-started_)*.001f)return {};
+    const auto result=target_;
+    target_.reset();
+    return clearCabinPath(grip.position,prop->pose.position)?result:std::nullopt;
+}
+void CabinPullFlight::begin(Vec3 position,uint64_t now,uint64_t scene) noexcept{
+    origin=position;started=last=now;generation=scene;duration=0;
+}
+CabinPullStep CabinPullFlight::advance(Vec3& position,Vec3 catchPosition,Vec3 half,
+    uint64_t now,uint64_t scene) noexcept{
+    if(!scene||scene!=generation||now<last||now-last>120||length(catchPosition-origin)>pullRange+.25f)
+        return CabinPullStep::blocked;
+    last=now;
+    if(duration==0)duration=std::clamp(length(catchPosition-origin)*.18f,.22f,.46f);
+    const float t=std::min(1.f,static_cast<float>(now-started)*.001f/duration);
+    const float blend=t*t*(3-2*t);
+    auto next=origin+(catchPosition-origin)*blend;
+    next.y+=.18f*4*t*(1-t);
+    if(!clearCabinPath(position,next,half))return CabinPullStep::blocked;
+    position=next;
+    return t>=1.f?CabinPullStep::caught:CabinPullStep::flying;
+}
+void containCabinProp(Vec3& point,Vec3& velocity,Vec3 half) noexcept{
+    const auto x=std::clamp(point.x,cabinMin.x+half.x,cabinMax.x-half.x);
+    const auto y=std::min(point.y,cabinMax.y-half.y);
+    const auto z=std::clamp(point.z,cabinMin.z+half.z,cabinMax.z-half.z);
+    if(x!=point.x&&velocity.x*(point.x-x)>0)velocity.x=0;
+    if(y!=point.y&&velocity.y>0)velocity.y=0;
+    if(z!=point.z&&velocity.z*(point.z-z)>0)velocity.z=0;
+    point.x=x;point.y=y;point.z=z;
 }
 CabinLayout nativeCabinLayout(Pose origin,uint64_t generation) noexcept{
     CabinLayout layout{};if(!valid(origin)||!generation)return layout;
-    origin=rigid(origin);
+    origin=uprightOrigin(rigid(origin));
     const auto fromWorld=inverse(origin);
     const auto local=[&](Vec3 p,Quat q=Quat{}){return compose(fromWorld,Pose{q,p+Vec3{0,1200,0}});};
     layout.room=local({});
@@ -98,7 +260,7 @@ CabinLayout nativeCabinLayout(Pose origin,uint64_t generation) noexcept{
     layout.seat=local(cabinNativeSeat.position);
     // Existing mesh 10/11 player on the case: no second player is rendered.
     const auto playerRotation=compose(Pose{{0,-.608761429f,0,.793353340f},{}},Pose{flat,{}}).orientation;
-    layout.player=local({.57275230f,-2.19787509f,-1.11045077f},playerRotation);
+    layout.player=local(cabinNativePlayer,playerRotation);
     layout.slot=cabinCarrierPose(layout.player,1);
     layout.eject=local({.619f,-2.178f,-1.087f}).position;
     layout.board=local(cabinNativeBoard.position,cabinNativeBoard.orientation);
@@ -157,7 +319,7 @@ void CabinProps::step(float dt){
         const auto e=extent(tape.pose);const auto p=tape.pose.position;
         const auto roomPoint=compose(inverse(layout.room),Pose{{},p}).position;
         const float surface=cabinNativeSupportHeight(roomPoint)+layout.room.position.y;
-        const float floor=before.y+priorExtent.y>surface?surface:layout.floor;
+        const float floor=before.y-priorExtent.y>=surface-.02f?surface:layout.floor;
         if(p.y-e.y<floor){
             tape.pose.position.y=floor+e.y;
             // The support force acts at the lowest corner/edge. Its moment
@@ -181,13 +343,15 @@ void CabinProps::step(float dt){
         // Cabin-contained props remain recoverable on the native floor.
         auto roomPose=compose(inverse(layout.room),tape.pose);const auto roomExtent=extent(roomPose);
         const auto beforeClamp=roomPose.position;
-        roomPose.position.x=std::clamp(roomPose.position.x,-.95f+roomExtent.x,.95f-roomExtent.x);
-        roomPose.position.z=std::clamp(roomPose.position.z,-1.35f+roomExtent.z,2.40f-roomExtent.z);
+        auto roomVelocity=rotate(inverse(layout.room).orientation,tape.velocity);
+        containCabinProp(roomPose.position,roomVelocity,roomExtent);
         // Bound only the translation that actually hit a wall. Repeatedly
         // round-tripping a resting orientation through inverse(room) and room
         // accumulates float quaternion error until a flat tape starts tipping.
-        if(roomPose.position.x!=beforeClamp.x||roomPose.position.z!=beforeClamp.z)
+        if(roomPose.position.x!=beforeClamp.x||roomPose.position.y!=beforeClamp.y||roomPose.position.z!=beforeClamp.z){
             tape.pose.position=compose(layout.room,Pose{{},roomPose.position}).position;
+            tape.velocity=rotate(layout.room.orientation,roomVelocity);
+        }
     }
     for(unsigned iteration=0;iteration<3;++iteration)for(size_t i=0;i<6;++i)for(size_t j=i+1;j<6;++j){
         auto& a=frame_.tapes[i];auto& b=frame_.tapes[j];const bool da=dynamic(a),db=dynamic(b);
@@ -202,7 +366,8 @@ void CabinProps::step(float dt){
             if(db)b.velocity=b.velocity+normal*(impulse*wb);}
     }
 }
-CabinBenchFrame CabinProps::update(const std::array<CabinHand,2>& hands,uint64_t now,CabinLayout layout){
+CabinBenchFrame CabinProps::update(const std::array<CabinHand,2>& hands,uint64_t now,CabinLayout layout,
+    const CabinPullInput& pull,const CabinTapeContacts& contacts,bool playEnabled){
     if(initialized_&&layout.verified&&layout.generation!=frame_.layout.generation)reset();
     if(!initialized_){
         layout.room=rigid(layout.room);layout.seat=rigid(layout.seat);layout.player=rigid(layout.player);
@@ -220,7 +385,11 @@ CabinBenchFrame CabinProps::update(const std::array<CabinHand,2>& hands,uint64_t
     const float motionDt=lastTime_&&now>lastTime_&&now-lastTime_<=150
         ?static_cast<float>(now-lastTime_)*.001f:0;
     lastTime_=now;frame_.hovered=frame_.activated=-1;frame_.ejectPressed=false;frame_.blocked=false;
-    frame_.hapticMask=0;
+    frame_.hapticMask=frame_.touchMask=0;
+    frame_.nearTape={-1,-1};
+    frame_.nearEject=frame_.nearPlay=frame_.playPressed=false;
+    frame_.playTravel=std::max(0.f,frame_.playTravel-dt/.16f);
+    frame_.ejectTravel=std::max(0.f,frame_.ejectTravel-dt/.16f);
     frame_.layout.slot=cabinCarrierPose(frame_.player,frame_.lidOpen);
     const auto slot=frame_.layout.slot;
     for(size_t side=0;side<2;++side){
@@ -228,19 +397,64 @@ CabinBenchFrame CabinProps::update(const std::array<CabinHand,2>& hands,uint64_t
         if(!tracked)grabArmed_[side]=false;
         else if(hand.grip<=.25f)grabArmed_[side]=true;
         const bool gripping=tracked&&(hand.grip>(grabbed_[side]?.25f:.55f));
-        const bool trigger=tracked&&hand.trigger>.68f;
+        const bool trigger=tracked&&hand.trigger>(triggered_[side]?.32f:.68f);
+        const bool triggerPress=trigger&&!triggered_[side];
+        // Record edges before the pull path can return early. A held
+        // trigger must not become an Eject press when tracking resumes.
+        grabbed_[side]=gripping;
+        triggered_[side]=!tracked||trigger;
+        auto& grip=frame_.grips[side];
+        const auto takeTape=[&](CabinTape& tape){
+            tape.hand=static_cast<int>(side);
+            tape.state=CabinTapeState::held;
+            grip={compose(inverse(hand.pose),tape.pose),now,false};
+            palmSeen_[side]=false;
+            atLatch_[side]=false;
+            proximity_[side]=-1;
+            rawHeldPose_[side]=tape.pose;
+        };
         const bool fingerTracked=tracked&&hand.indexTipTracked;
         const auto fingerDelta=rotate(inverse(frame_.layout.room).orientation,hand.indexTip-frame_.layout.eject);
-        const bool fingerContact=fingerTracked&&std::abs(fingerDelta.x)<.009f
-            &&std::abs(fingerDelta.z)<.009f&&fingerDelta.y>-.004f&&fingerDelta.y<.012f;
+        const bool fingerContact=fingerTracked&&std::abs(fingerDelta.x)<.018f
+            &&std::abs(fingerDelta.z)<.018f&&fingerDelta.y>-.008f&&fingerDelta.y<.020f;
         const bool fingerPress=fingerContact&&!buttonContact_[side];
-        if(fingerContact)buttonContact_[side]=true;
-        else if(fingerTracked&&(std::abs(fingerDelta.x)>.015f||std::abs(fingerDelta.z)>.015f
-            ||fingerDelta.y<-.010f||fingerDelta.y>.020f))buttonContact_[side]=false;
+        // Returning from another input owner with the finger still on Eject
+        // is not a new contact. Wait for a tracked clearance sample.
+        if(!tracked||fingerContact)buttonContact_[side]=true;
+        else if(fingerTracked&&(std::abs(fingerDelta.x)>.024f||std::abs(fingerDelta.z)>.024f
+            ||fingerDelta.y<-.014f||fingerDelta.y>.028f))buttonContact_[side]=false;
         int held=-1;for(size_t i=0;i<6;++i)if(frame_.tapes[i].hand==static_cast<int>(side))held=static_cast<int>(i);
+        if(!playEnabled||!fingerTracked||gripping||held>=0||trigger)playApproach_[side]=false;
         if(held>=0){
             auto& tape=frame_.tapes[static_cast<size_t>(held)];
-            if(tracked){const auto next=rigid(compose(hand.pose,attachment_[side]));
+            if(tape.state==CabinTapeState::pulling){
+                const auto toRoom=inverse(frame_.layout.room);
+                auto local=compose(toRoom,tape.pose);
+                const auto destination=compose(toRoom,compose(hand.pose,Pose{{},{0,0,-.045f}})).position;
+                auto result=CabinPullStep::blocked;
+                if(gripping&&hand.trigger<=.25f)
+                    result=pullFlight_[side].advance(local.position,destination,extent(local),now,pull.generation);
+                if(result!=CabinPullStep::blocked){
+                    CabinTape next=tape,player;
+                    next.pose.position=compose(frame_.layout.room,Pose{{},local.position}).position;
+                    player.pose=frame_.player;
+                    Vec3 normal{};float penetration{};
+                    if(contact(next,player,normal,penetration,{.0555f,.047f,.0162f}))result=CabinPullStep::blocked;
+                    else tape.pose.position=next.pose.position;
+                }
+                if(result==CabinPullStep::blocked){
+                    tape.hand=-1;tape.state=CabinTapeState::falling;
+                }else if(result==CabinPullStep::caught){
+                    takeTape(tape);
+                    pullNeedsClear_[side]=length(slot.position-tape.pose.position)<.15f;
+                    frame_.hapticMask|=uint8_t(1u<<side);
+                }
+                continue;
+            }
+            const auto& contact=contacts[side];
+            const bool matched=contact.tape==held&&contact.acquiredAt==grip.acquiredAt&&valid(contact.correction);
+            if(matched)palmSeen_[side]=true;
+            if(tracked){const auto next=rigid(compose(hand.pose,grip.tapeInGrip));
                 if(motionDt>0){tape.velocity=limit((next.position-rawHeldPose_[side].position)*(1/motionDt),3.f);
                     tape.angularVelocity=limit(angularVelocity(rawHeldPose_[side].orientation,next.orientation,motionDt),12.f);}
                 else {tape.velocity={};tape.angularVelocity={};}
@@ -248,44 +462,33 @@ CabinBenchFrame CabinProps::update(const std::array<CabinHand,2>& hands,uint64_t
                 // displayed tape. Never feed those corrections into the next
                 // hand velocity or impulse against neighbouring cassettes.
                 rawHeldPose_[side]=next;
-                tape.pose=next;
                 const bool carrierOccupied=std::any_of(frame_.tapes.begin(),frame_.tapes.end(),[](const auto& other){
                     return other.state==CabinTapeState::presented||other.state==CabinTapeState::ejecting;
                 });
-                if(frame_.inserted<0&&!carrierOccupied&&frame_.lidOpen>.8f){
-                    const auto relative=compose(inverse(slot),tape.pose);
-                    const auto normal=rotate(relative.orientation,{0,0,1});
-                    const auto longAxis=rotate(relative.orientation,{1,0,0});
-                    const bool aligned=std::abs(relative.position.x)<.026f&&std::abs(relative.position.y)<.035f
-                        &&relative.position.z>=-.016f&&relative.position.z<.085f&&normal.z>.85f
-                        &&std::abs(longAxis.x)>.85f;
-                    if(aligned){if(tape.state!=CabinTapeState::guiding)frame_.hapticMask|=uint8_t(1u<<side);
-                        tape.state=CabinTapeState::guiding;frame_.hovered=held;
-                        // Start guidance continuously at the edge of the mouth.
-                        // Do not turn a held tape away from the user's hand.
-                        const float depth=std::clamp(1.f-relative.position.z/.085f,0.f,1.f);
-                        const float xWeight=std::clamp((.026f-std::abs(relative.position.x))/.012f,0.f,1.f);
-                        const float yWeight=std::clamp((.035f-std::abs(relative.position.y))/.015f,0.f,1.f);
-                        tape.pose=compose(slot,Pose{relative.orientation,
-                            {relative.position.x*(1-.75f*depth*xWeight),
-                             relative.position.y*(1-.75f*depth*yWeight),relative.position.z}});
-                    }else tape.state=CabinTapeState::held;
-                }else tape.state=CabinTapeState::held;
-                if(tape.state!=CabinTapeState::guiding){
-                    const auto e=extent(tape.pose);const auto p=compose(inverse(frame_.layout.seat),tape.pose).position;
-                    if(std::abs(p.x)<frame_.layout.seatHalf.x&&std::abs(p.z)<frame_.layout.seatHalf.z
-                       &&p.y+e.y>-frame_.layout.seatHalf.y)
-                        tape.pose.position.y=std::max(tape.pose.position.y,frame_.layout.seat.position.y+frame_.layout.seatHalf.y+e.y);
-                    playerContact(tape,frame_.layout);
+                const auto display=matched?compose(contact.correction,next):next;
+                if(length(slot.position-display.position)>.15f)pullNeedsClear_[side]=false;
+                grip.allowGuide=frame_.inserted<0&&!carrierOccupied&&frame_.lidOpen>.8f&&!pullNeedsClear_[side];
+                const bool wasGuiding=tape.state==CabinTapeState::guiding;
+                placeHeldTape(tape,display,frame_.layout,grip.allowGuide);
+                const bool latched=cabinTapeAtLatch(tape,frame_.layout);
+                if(latched&&!atLatch_[side])frame_.hapticMask|=uint8_t(1u<<side);
+                atLatch_[side]=latched;
+                if(tape.state==CabinTapeState::guiding){
+                    if(!wasGuiding)frame_.touchMask|=uint8_t(1u<<side);
+                    frame_.hovered=held;
                 }
             }
             if(!gripping){
                 tape.hand=-1;
+                grip={};
                 const auto relative=compose(inverse(slot),tape.pose);
-                if(tracked&&tape.state==CabinTapeState::guiding&&relative.position.z<.025f&&frame_.inserted<0){
+                // When matched, display/tape.pose already incorporates the
+                // solved palm correction, so atLatch(tape,relative) reflects
+                // the current solved palm without one-frame contact.atLatch lag.
+                const bool visible=matched?true:(!palmSeen_[side]&&contact.tape<0);
+                if(tracked&&visible&&cabinTapeAtLatch(tape,frame_.layout)&&frame_.inserted<0){
                     frame_.inserted=held;tape.state=CabinTapeState::seated;insertionOffset_=relative;
-                    const auto axis=rotate(relative.orientation,{1,0,0});
-                    seatedOrientation_[static_cast<size_t>(held)]=axis.x<0?Quat{0,0,1,0}:Quat{};
+                    seatedOrientation_[static_cast<size_t>(held)]=seatedRotation(relative.orientation);
                     tape.velocity={};
                     tape.angularVelocity={};
                     insertionTime_=0;activationSent_=false;frame_.lidOpen=1;
@@ -294,24 +497,62 @@ CabinBenchFrame CabinProps::update(const std::array<CabinHand,2>& hands,uint64_t
             }
         }else if(gripping&&grabArmed_[side]){
             int nearest=-1;float distance=.04f*.04f;
-            for(size_t i=0;i<6;++i){const auto& tape=frame_.tapes[i];if(tape.hand>=0||tape.state==CabinTapeState::seated||tape.state==CabinTapeState::ejecting)continue;
+            const auto request=pull.take[side];
+            if(request&&request->kind==CabinPropKind::tape&&request->index<frame_.tapes.size()){
+                auto& tape=frame_.tapes[request->index];
+                if(tape.hand<0&&(tape.state==CabinTapeState::resting||tape.state==CabinTapeState::falling)){
+                    tape.hand=static_cast<int>(side);tape.state=CabinTapeState::pulling;
+                    tape.velocity=tape.angularVelocity={};
+                    const auto local=compose(inverse(frame_.layout.room),tape.pose);
+                    pullFlight_[side].begin(local.position,now,pull.generation);
+                    grabArmed_[side]=false;
+                }
+            }
+            for(size_t i=0;!request&&i<6;++i){const auto& tape=frame_.tapes[i];if(tape.hand>=0||tape.state==CabinTapeState::seated||tape.state==CabinTapeState::ejecting)continue;
                 const float d=distanceBox(hand.pose.position,tape);if(d<distance){distance=d;nearest=static_cast<int>(i);}}
-            if(nearest>=0){auto& tape=frame_.tapes[static_cast<size_t>(nearest)];tape.hand=static_cast<int>(side);
-                tape.state=CabinTapeState::held;attachment_[side]=compose(inverse(hand.pose),tape.pose);frame_.hovered=nearest;
-                rawHeldPose_[side]=tape.pose;grabArmed_[side]=false;tape.velocity={};tape.angularVelocity={};
+            if(nearest>=0){auto& tape=frame_.tapes[static_cast<size_t>(nearest)];
+                const bool wasPresented=tape.state==CabinTapeState::presented;
+                takeTape(tape);frame_.hovered=nearest;
+                pullNeedsClear_[side]=wasPresented;
+                grabArmed_[side]=false;tape.velocity={};tape.angularVelocity={};
                 frame_.hapticMask|=uint8_t(1u<<side);}
         }
         if(tracked&&held<0&&!gripping){
-            for(size_t i=0;i<6;++i)if(distanceBox(hand.pose.position,frame_.tapes[i])<.04f*.04f)frame_.hovered=static_cast<int>(i);
+            float best=.04f*.04f;
+            for(size_t i=0;i<frame_.tapes.size();++i){
+                const auto& tape=frame_.tapes[i];
+                if(tape.hand>=0||tape.state==CabinTapeState::seated||tape.state==CabinTapeState::ejecting)continue;
+                const auto d=distanceBox(hand.pose.position,tape);
+                if(d<best){best=d;frame_.nearTape[side]=static_cast<int>(i);}
+            }
+            if(frame_.nearTape[side]>=0)frame_.hovered=frame_.nearTape[side];
+            if(frame_.nearTape[side]>=0&&frame_.nearTape[side]!=proximity_[side])
+                frame_.touchMask|=uint8_t(1u<<side);
+            proximity_[side]=frame_.nearTape[side];
             const auto delta=hand.pose.position-frame_.layout.eject;
-            const bool controllerPress=!hand.indexTipTracked&&trigger&&!triggered_[side]&&dot(delta,delta)<.05f*.05f;
-            if((fingerPress||controllerPress)&&frame_.inserted>=0){
-                auto& tape=frame_.tapes[static_cast<size_t>(frame_.inserted)];tape.state=CabinTapeState::ejecting;
-                frame_.inserted=-1;ejectionTime_=0;frame_.ejectPressed=true;
+            const auto play=compose(frame_.player,Pose{{},cabinPlayKey}).position;
+            const float ejectDistance=std::min(dot(delta,delta),fingerTracked?dot(fingerDelta,fingerDelta):1.f);
+            const auto playDelta=hand.pose.position-play;
+            const auto playTip=rotate(inverse(frame_.player).orientation,hand.indexTip-play);
+            const bool overKey=playEnabled&&fingerTracked&&std::abs(playTip.x)<.018f&&std::abs(playTip.y)<.012f
+                &&playTip.z>-.009f&&playTip.z<.044f;
+            if(!overKey)playApproach_[side]=false;
+            else if(!trigger&&playTip.z>.015f)playApproach_[side]=true;
+            const bool poke=playApproach_[side]&&playTip.z<=.004f;
+            const bool nearPlay=playEnabled&&frame_.inserted>=0&&activationSent_&&!fingerContact
+                &&(overKey||(dot(playDelta,playDelta)<.032f*.032f&&ejectDistance>=.04f*.04f));
+            const bool nearEject=frame_.inserted>=0&&!nearPlay&&ejectDistance<.05f*.05f;
+            frame_.nearPlay|=nearPlay;frame_.nearEject|=nearEject;
+            if(nearPlay&&(triggerPress||poke)){
+                frame_.playPressed=true;frame_.playTravel=1;playApproach_[side]=false;
                 frame_.hapticMask|=uint8_t(1u<<side);
             }
-        }
-        grabbed_[side]=gripping;triggered_[side]=trigger;
+            if((fingerPress||(triggerPress&&nearEject))&&frame_.inserted>=0){
+                auto& tape=frame_.tapes[static_cast<size_t>(frame_.inserted)];tape.state=CabinTapeState::ejecting;
+                frame_.inserted=-1;ejectionTime_=frame_.lidOpen*.25f;frame_.ejectPressed=true;frame_.ejectTravel=1;
+                frame_.hapticMask|=uint8_t(1u<<side);
+            }
+        }else proximity_[side]=-1;
     }
     if(frame_.inserted>=0){
         insertionTime_+=dt;frame_.lidOpen=std::max(0.f,1-insertionTime_/.25f);

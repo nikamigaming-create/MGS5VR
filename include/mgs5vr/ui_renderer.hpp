@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <iosfwd>
+#include <optional>
 #include <string>
 
 namespace mgs5vr {
@@ -20,8 +21,9 @@ bool nativeIdroidOpen() noexcept;
 bool nativeIdroidOverlayOnly() noexcept;
 // Cached native Pause-menu ownership, separate from iDroid and scene menus.
 bool nativePauseMenuOpen() noexcept;
-// Closing needs native character updates to stow the device. Unknown state
-// is treated as closing so our optional pause can never trap that transition.
+// Native stow and tutorial actions require a verified closing flag.
+std::optional<bool> nativeIdroidClosingState() noexcept;
+// Presentation and input suppress the device while the flag is unavailable.
 bool nativeIdroidClosing() noexcept;
 std::optional<unsigned> nativeIdroidTutorialMode() noexcept;
 // Read the verified guide's own active gameplay-pause slot; never release it.
@@ -65,12 +67,15 @@ void publishNativeTitleCabinMode(bool active) noexcept;
 bool nativeTitleCabinMode() noexcept;
 // The native title closes before a saved helicopter-cabin session publishes a
 // player rig. Keep that verified cabin scene alive until the field scene loads.
-void publishNativeCabinPlay(bool active) noexcept;
+enum class NativeCabin { inactive, occupied, departing };
+void publishNativeCabinPlay(NativeCabin state) noexcept;
+NativeCabin nativeCabinState() noexcept;
 bool nativeCabinPlay() noexcept;
 void publishNativeCabinTransit(bool active) noexcept;
 bool nativeCabinTransit() noexcept;
 // Retail sortie/customization and game-over screens have no iDroid open bit.
 void publishNativeSceneMenu(bool active) noexcept;
+bool nativeSceneMenuActive() noexcept;
 void publishNativeSceneCanvas(bool active) noexcept;
 bool nativeSceneCanvasActive() noexcept;
 void publishNativeSortiePreview(bool active) noexcept;

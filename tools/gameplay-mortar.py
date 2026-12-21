@@ -204,8 +204,8 @@ def run(live, nav, policy, output, seconds):
               'visual_acceptance': 'pending_discharge_video_review',
               'all_emplacements_acceptance': False, 'policy': policy}
     recorder = None
-    entered = False
     interaction_requested = False
+    exit_requested = False
     started = time.monotonic()
     baseline = None
 
@@ -214,6 +214,23 @@ def run(live, nav, policy, output, seconds):
             raise BotFault('Mortar test reached its selected deadline')
         if recorder is not None:
             recorder.check()
+
+    def dismount():
+        nonlocal exit_requested
+        exit_requested = True
+        result['exit_action'] = live.execute({'op': 'action', 'name': 'gameplay.interact', 'seconds': .18,
+            'native_before': {'mission': policy['mission'], 'location': policy['location'], 'popup': False,
+                              'status_NORMAL_ACTION': False}})
+        deadline = time.monotonic() + 2.
+        while time.monotonic() < deadline:
+            state = live.observe(native=True)
+            native = state['native']
+            if native['mission'] != policy['mission'] or native['location'] != policy['location']:
+                raise BotFault('Field changed during dismount')
+            if native['status_NORMAL_ACTION'] is True:
+                return state
+            time.sleep(.025)
+        raise BotFault('Stationary weapon dismount was not acknowledged')
 
     def health(state):
         native = state.get('native')
@@ -262,7 +279,7 @@ def run(live, nav, policy, output, seconds):
         set_posture(live, 'stand')
         state, anchor = fresh_rig(live)
         result['positioning'] = []
-        for _ in range(7):
+        while True:
             check()
             n = state['native']
             distance = math.hypot(n['player_x'] - operator[0], n['player_z'] - operator[2])
@@ -286,8 +303,6 @@ def run(live, nav, policy, output, seconds):
                     'segment_stop': str(error), 'state': state})
                 break
             state, _ = fresh_rig(live, anchor)
-        else:
-            raise BotFault('Mortar operator position was not reached')
         look_at_mount(live, anchor, [policy['goal'][0], state['rendered']['native_pose']['position'][1], policy['goal'][2]])
         result['native_facing'] = []
         for _ in range(3):
@@ -321,6 +336,12 @@ def run(live, nav, policy, output, seconds):
                 break
         else:
             raise BotFault('Native body did not face the mortar within its bounded turn')
+        entry_posture = policy.get('mount_posture', 'stand')
+        if entry_posture not in ('stand', 'crouch'):
+            raise BotFault('Mounted entry requires standing or crouching')
+        if entry_posture == 'crouch':
+            set_posture(live, entry_posture)
+            state, _ = fresh_rig(live, anchor)
         look_at_mount(live, anchor, [policy['goal'][0], state['rendered']['native_pose']['position'][1], policy['goal'][2]])
         result['fixture'] = fixture(live, policy)
         recorder = Recording(live.game, live.events, live.identity['process']['ProcessId'], segment_seconds=12.)
@@ -336,20 +357,32 @@ def run(live, nav, policy, output, seconds):
         while True:
             state, _ = fresh_rig(live, anchor)
             if stationary_mortar(state, policy):
-                entered = True
                 break
             if time.monotonic() >= deadline:
                 raise BotFault('Mortar entry was not acknowledged; no trigger dispatched')
             time.sleep(.025)
         result['entered'] = state
         result.setdefault('fixture_phases',{})['entered']=_observe_fixture(live,policy)
-        # Y preserves the viewer's heading; LOCAL identity is not necessarily
-        # the emplacement's forward direction. Look along the native aiming
-        # bearing through the existing physical-head transform, including its
-        # retained origin/snap offset, instead of looking into Snake's pack.
-        point = state['rendered']['native_pose']['position']
-        yaw = math.radians(state['native']['player_camera_yaw'])
-        look_at_mount(live, anchor, [point[0]+math.sin(yaw), point[1], point[2]+math.cos(yaw)])
+        if policy['type'] == 82:
+            # Keep the headset still so an artificial look cannot disguise a
+            # side-entry facing error. Follow the native step into the tripod.
+            samples = result['entry_facing'] = []
+            until = time.monotonic() + 1.25
+            while time.monotonic() < until:
+                state, _ = fresh_rig(live, anchor)
+                if not stationary_mortar(state, policy):
+                    raise BotFault('Machine gun lost its native operator during entry')
+                rendered, native = state['rendered'], state['native']
+                direction = rotate(rendered['native_pose']['orientation'], [0., 0., 1.])
+                samples.append({'sample_ms': rendered['sample_ms'],
+                                'gun_yaw': native['player_camera_yaw'],
+                                'view_yaw': math.degrees(math.atan2(direction[0], direction[2])),
+                                'operator': [native['player_' + k] for k in 'xyz']})
+                time.sleep(.04)
+        else:
+            point = state['rendered']['native_pose']['position']
+            yaw = math.radians(state['native']['player_camera_yaw'])
+            look_at_mount(live, anchor, [point[0]+math.sin(yaw), point[1], point[2]+math.cos(yaw)])
         head = live.text_result(live.call('get_head_pose', {'base_space': 'local'}))['pose']
         forward_head = list(head['orientation'])
         state, _ = fresh_rig(live, anchor)
@@ -358,8 +391,24 @@ def run(live, nav, policy, output, seconds):
         if policy.get('physical_grips') is True:
             inspect_physical_grips(live,policy,anchor,output,result)
             if policy.get('physical_grips_only') is True:
+                result['after'] = dismount()
+                result['after_eyes'] = live.capture('emplacement-exited')
                 result['status'] = 'observed_physical_mount_aim'
                 return result
+        if policy['type'] == 82:
+            result['scope'] = 'machine_gun_trigger_and_dismount'
+            fixture(live, policy)
+            result['fire'] = live.execute({'op': 'action', 'name': 'gameplay.fire_or_cqc', 'seconds': .4,
+                'native_before': {'mission': policy['mission'], 'location': policy['location'],
+                                  'status_NORMAL_ACTION': False, 'popup': False},
+                'state_before': {'controls.travel_mode': 4, 'rendered.mounted_weapon_action': 0x47,
+                                 'rendered.mounted_weapon_tracked': True},
+                'capture_while_held': 'machine-gun-trigger-held'})
+            result['fired_eyes'] = live.capture('machine-gun-trigger-released')
+            result['after'] = dismount()
+            result['after_eyes'] = live.capture('emplacement-exited')
+            result['status'] = 'observed_machine_gun_trigger_and_dismount'
+            return result
         result['aim_ready'] = live.execute({'op': 'action', 'name': 'gameplay.ready_weapon', 'seconds': 1.5,
             'native_before': {'mission': policy['mission'], 'location': policy['location'],
                               'popup': False, 'status_NORMAL_ACTION': False},
@@ -494,19 +543,7 @@ def run(live, nav, policy, output, seconds):
         live.release()
         result['fixture_phases']['after_trigger']=_observe_fixture(live,policy)
         result['fired_eyes'] = live.capture('mortar-trigger-response')
-        result['exit_action'] = live.execute({'op': 'action', 'name': 'gameplay.interact', 'seconds': .18,
-            'native_before': {'mission': policy['mission'], 'location': policy['location'], 'popup': False,
-                              'status_NORMAL_ACTION': False}})
-        deadline = time.monotonic() + 2.
-        while True:
-            state = live.observe(native=True)
-            if state['native']['status_NORMAL_ACTION'] is True:
-                entered = False
-                break
-            if time.monotonic() >= deadline:
-                raise BotFault('Mortar exit was not acknowledged')
-            time.sleep(.025)
-        result['after'] = state
+        result['after'] = dismount()
         result['fixture_phases']['exited']=_observe_fixture(live,policy)
         result['after_eyes'] = live.capture('mortar-exited')
         result['status'] = 'observed_mortar_entry_trigger_exit'
@@ -519,11 +556,9 @@ def run(live, nav, policy, output, seconds):
         try:
             live.release()
             state = live.observe(native=True)
-            if interaction_requested and stationary_mortar(state, policy):
-                live.execute({'op': 'action', 'name': 'gameplay.interact', 'seconds': .18,
-                    'native_before': {'mission': policy['mission'], 'location': policy['location'],
-                                      'popup': False, 'status_NORMAL_ACTION': False}})
-            result['released'] = live.observe(native=True)
+            if interaction_requested and not exit_requested and stationary_mortar(state, policy):
+                state = dismount()
+            result['released'] = state
         except Exception as error:
             result.update(status='failed', cleanup_error=str(error))
         if recorder is not None:

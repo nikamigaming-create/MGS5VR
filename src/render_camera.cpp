@@ -1,4 +1,5 @@
 #include "mgs5vr/render_camera.hpp"
+#include "mgs5vr/field_gear.hpp"
 #include "mgs5vr/cabin_studio_store.hpp"
 #include "mgs5vr/optic_native_lighting_probe.hpp"
 #include "mgs5vr/head_camera.hpp"
@@ -6,8 +7,10 @@
 #include "mgs5vr/input_bridge.hpp"
 #include "mgs5vr/log.hpp"
 #include "mgs5vr/optic_renderer.hpp"
+#include "mgs5vr/optic_exposure.hpp"
 #include "mgs5vr/cabin_cover.hpp"
 #include "mgs5vr/optic_markers.hpp"
+#include "mgs5vr/field_collection.hpp"
 #include "mgs5vr/small_animal.hpp"
 #include "mgs5vr/player_visibility.hpp"
 #include "mgs5vr/scene_capture.hpp"
@@ -32,6 +35,7 @@
 #include <cstring>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <sstream>
@@ -261,6 +265,9 @@ std::atomic_uint64_t listenerUpdates{},virtualListenerUpdates{},listenerFailures
 std::atomic_uint64_t sequence{},pairCount{},missed{};
 std::atomic_uint64_t lastCameraPublication{};
 std::atomic_bool enabled{},nativePairVerified{};
+// Both the camera observer and GZ Present can publish diagnostics. Guard
+// the whole report, including the stream's temporary hexadecimal formatting.
+std::mutex evidenceMutex;
 std::ofstream evidence;
 unsigned reports{};
 struct PresentTrace { uint64_t frame{},tick{}; DWORD thread{}; USHORT count{}; std::array<void*,24> stack{}; };
@@ -547,32 +554,7 @@ thread_local std::array<HeadSceneCopy,2> opticHeadScenes;
 // The readback objects themselves point to registered CPU textures. Isolating
 // only the GPU objects still writes lens luminance into the head's CPU ring.
 // Give the lens its own native texture handles as well as readbacks/history.
-struct ExposureState {
-    std::array<unsigned char,32> average{}; // +4e0/+4f0: current/previous luminance
-    float current{},previous{};
-    std::array<unsigned char,24> history{}; // five floats + ring index
-    uint8_t slot{};
-    static ExposureState capture(uintptr_t viewport){
-        ExposureState s;
-        std::memcpy(s.average.data(),reinterpret_cast<void*>(viewport+0x4e0),s.average.size());
-        s.current=field<float>(reinterpret_cast<void*>(viewport),0x594);
-        s.previous=field<float>(reinterpret_cast<void*>(viewport),0x6ec);
-        std::memcpy(s.history.data(),reinterpret_cast<void*>(viewport+0x6b8),s.history.size());
-        s.slot=field<uint8_t>(reinterpret_cast<void*>(viewport),0x6f0);return s;
-    }
-    void apply(uintptr_t viewport) const{
-        std::memcpy(reinterpret_cast<void*>(viewport+0x4e0),average.data(),average.size());
-        std::memcpy(reinterpret_cast<void*>(viewport+0x594),&current,sizeof(current));
-        std::memcpy(reinterpret_cast<void*>(viewport+0x6ec),&previous,sizeof(previous));
-        std::memcpy(reinterpret_cast<void*>(viewport+0x6b8),history.data(),history.size());
-        std::memcpy(reinterpret_cast<void*>(viewport+0x6f0),&slot,sizeof(slot));
-    }
-    bool same(const ExposureState& s) const{
-        return average==s.average&&history==s.history&&slot==s.slot
-            &&std::memcmp(&current,&s.current,sizeof(current))==0
-            &&std::memcmp(&previous,&s.previous,sizeof(previous))==0;
-    }
-};
+using mgs5vr::ExposureState;
 std::atomic_int lensExposureOverride{-1};
 std::atomic_bool diagnosticLensRendering{true};
 std::atomic_uint64_t lensLuminanceName{};
@@ -731,7 +713,7 @@ struct LensExposureGuard {
             std::lock_guard lock(exposureAuditMutex);
             ++exposureAudit.headPasses;exposureAudit.headSource=source;
             exposureAudit.viewport=viewport;
-            exposureAudit.head=field<float>(reinterpret_cast<void*>(viewport),0x594);
+            exposureAudit.head=field<float>(reinterpret_cast<void*>(viewport),ExposureState::currentOffset);
             std::memcpy(exposureAudit.headReadbacks.data(),reinterpret_cast<void*>(viewport+0x658),sizeof(exposureAudit.headReadbacks));
             return;
         }
@@ -789,19 +771,18 @@ __declspec(noinline) uintptr_t scene(void* render,void* graphics,void* task,uint
     bool contains=false;auto candidate=field<uintptr_t>(render,layout.renderViewports);
     for(unsigned n=0;candidate&&n<16;++n){if(candidate==source.viewport){contains=true;break;}candidate=field<uintptr_t>(reinterpret_cast<void*>(candidate),layout.viewportNext);}
     const auto now=mgs5vr::steadyMilliseconds();
-    // The first camera update can precede tracked skin publication. Do not
-    // submit that exposed third-person arm pose as the first VR eye pair.
-    // Native Pause stops animation publication. Its existing world geometry
-    // remains drawable from fresh tracked eye cameras; requiring another skin
-    // update would black out the menu. A spatial menu can only be anchored
-    // after an accepted gameplay view, and all camera/transaction checks below
-    // still apply. Gameplay and the moving handheld iDroid require their
-    // current tracked skin, including the very first menu-boundary frame.
-    if(mgs5vr::controllerRigEnabled()&&!source.pair.sample.rigSequence
-       &&(!source.pair.sample.menuOpen||(source.pair.sample.menuIdroid&&source.pair.sample.controllers.handheldMenus))
-       &&!source.pair.sample.controllers.frontEnd&&!source.pair.sample.controllers.avatarEditor
-       &&!source.pair.sample.controllers.authoredCamera){++sceneRejected;return originalScene(render,graphics,task,worker);}
-    if(!contains||source.pair.sample.activation!=status.activation||now<source.pair.sample.sampleTime||now-source.pair.sample.sampleTime>150
+    const auto& sample=source.pair.sample;
+    const bool gz=renderBuild==mgs5vr::RenderBuild::groundZeroes_1_0_0_5;
+    const auto drawOwner=mgs5vr::trackedDrawOwner(source.pair.identity,sample,status,gz);
+    // GZ installs its own rig. controllerRigEnabled() describes only TPP.
+    // Both games need a fresh skin for the moving handset. Native Pause
+    // stops skin publication and can still draw from tracked eye cameras.
+    const bool missingRig=gz?!mgs5vr::mayReplayGzStereo(sample,drawOwner):
+        mgs5vr::controllerRigEnabled()&&!sample.rigSequence
+        &&(!sample.menuOpen||(sample.menuIdroid&&sample.controllers.handheldMenus))
+        &&!sample.controllers.frontEnd&&!sample.controllers.avatarEditor&&!sample.controllers.authoredCamera;
+    if(missingRig||!contains||sample.activation!=status.activation||now<sample.sampleTime
+        ||now-sample.sampleTime>mgs5vr::freshEyeAgeMs
         ||std::memcmp(reinterpret_cast<void*>(source.grCamera+0x30),source.pair.world.data(),sizeof(source.pair.world))){++sceneRejected;return originalScene(render,graphics,task,worker);}
     const auto contextOwner=field<uintptr_t>(graphics,layout.graphicsContext);
     auto* context=contextOwner?field<ID3D11DeviceContext*>(reinterpret_cast<void*>(contextOwner),8):nullptr;
@@ -822,6 +803,7 @@ __declspec(noinline) uintptr_t scene(void* render,void* graphics,void* task,uint
         authoredView=source.pair.view;
     }
     mgs5vr::publishOpticMarkerFrame(source.pair.sample);
+    mgs5vr::publishFieldCollectionHand(source.pair.sample);
     const auto markerSnapshot=mgs5vr::opticWaypoints();
     const auto cameraCount=pairCount.load();uintptr_t result{};bool complete=true;
     mgs5vr::beginSceneTiming(context,id);
@@ -842,24 +824,27 @@ __declspec(noinline) uintptr_t scene(void* render,void* graphics,void* task,uint
         [&](const auto& eye){return mgs5vr::weaponScopeEyeVisible(scope,eye.pose);});
     const auto scopeView=!optic.held&&!source.pair.sample.menuOpen&&scopeAtEye
         ?mgs5vr::weaponScopeSceneView(scope):std::nullopt;
-    const bool binocularLensVisible=optic.held&&optic.pose.tracked&&std::any_of(
+    const bool binocularLensVisible=optic.held&&optic.pose.tracked
+        &&source.pair.sample.controllers.magnification>1.0001f&&std::any_of(
         source.pair.sample.views.begin(),source.pair.sample.views.end(),
-        [&](const auto& eye){return mgs5vr::binocularEyeVisible(optic.pose,eye.pose,optic.maxEyeDistance);});
+        [&](const auto& eye){return mgs5vr::binocularLensInView(optic.pose,eye,optic.maxEyeDistance);});
     const bool collimator=scope.dotReticle&&scope.magnification==1.f&&!scope.opaqueAtOnePower;
     const auto& studio=source.pair.sample.controllers.studio;
-    const bool studioCamera=studio&&studio->available&&studio->cameraHand>=0&&!studio->review&&!optic.held&&!source.pair.sample.menuOpen;
+    const bool rocketGuidance=source.pair.sample.rocketArmGuidance&&!source.pair.sample.menuOpen;
+    const bool studioCamera=studio&&mgs5vr::studioCameraRequested(*studio,source.pair.sample.menuOpen,optic.held,rocketGuidance);
     const std::optional<mgs5vr::EyeView> studioView=studioCamera
         ?std::optional<mgs5vr::EyeView>{mgs5vr::EyeView{studio->shutter&&studio->shutter>mgs5vr::acceptedStudioShutter()
             ?studio->shutterPose:mgs5vr::compose(studio->camera,mgs5vr::studioCameraLens),{-.50f,.50f,.50f,-.50f}}}:std::nullopt;
-    const bool rocketGuidance=source.pair.sample.rocketArmGuidance&&!source.pair.sample.menuOpen;
     const float rocketAspect=std::abs(authoredProjection[5]/authoredProjection[0]);
     const float rocketX=std::atan(1.f/std::abs(authoredProjection[0]));
     const float rocketY=std::atan(1.f/std::abs(authoredProjection[5]));
-    const std::optional<mgs5vr::EyeView> rocketView=rocketGuidance&&source.pair.sample.controllers.rocketArmScreen&&std::isfinite(rocketAspect)
+    const bool rocketSocket=rocketGuidance&&source.pair.sample.rocketArmSocketTracked;
+    const auto rocketPose=rocketSocket&&source.pair.sample.controllers.rocketArmScreen
+        ?mgs5vr::rocketArmRenderPose(source.pair.sample.rocketArmCamera):std::nullopt;
+    const std::optional<mgs5vr::EyeView> rocketView=rocketPose&&std::isfinite(rocketAspect)
         &&rocketAspect>.5f&&rocketAspect<3.f
         ?std::optional<mgs5vr::EyeView>{{source.pair.sample.headPose,{-rocketX,rocketX,rocketY,-rocketY}}}:std::nullopt;
-    const bool rocketSocket=rocketView&&source.pair.sample.rocketArmSocketTracked;
-    const auto opticView=rocketView?rocketView:studioView?studioView:!diagnosticLensRendering.load()?std::nullopt:binocularLensVisible?mgs5vr::binocularSceneView(optic.pose,
+    const auto opticView=rocketGuidance?rocketView:studioView?studioView:!diagnosticLensRendering.load()?std::nullopt:binocularLensVisible?mgs5vr::binocularSceneView(optic.pose,
         source.pair.sample.controllers.magnification):collimator?std::nullopt:scopeView;
     mgs5vr::ComPtr<ID3D11Texture2D> opticScene;
     // Snapshot text and both-eye facing once for this stereo transaction.
@@ -882,139 +867,45 @@ __declspec(noinline) uintptr_t scene(void* render,void* graphics,void* task,uint
         mgs5vr::nativeEyePose(hintSource.nativePose,hintSource.headPose,hintSource.views[1].pose)};
     const bool drawAccHint=(accHint||heldObjectHint)&&!hintBinding.empty()&&hintBinding!="UNBOUND"
         &&mgs5vr::panelFacesBothEyes(hintSource.wristPanel,hintEyes);
+    const auto& kit=hintControls.wristKit;
+    std::optional<mgs5vr::Pose> kitPose;
+    if(kit.page!=mgs5vr::KitPage::hidden&&hintSource.wristPanelTracked&&!drawAccHint
+       &&!hintSource.menuOpen&&!hintSource.menuIdroid&&!hintControls.equipmentOpen
+       &&!hintControls.commandControls&&!hintControls.nativeGamepad&&!hintControls.frontEnd
+       &&!hintControls.scriptedDemo&&!hintControls.loading&&!hintControls.cabinPlay
+       &&mgs5vr::panelFacesBothEyes(hintSource.wristPanel,hintEyes)){
+        const auto head=mgs5vr::nativeTrackedPose(hintSource.nativePose,hintSource.headPose,hintSource.headPose);
+        const auto panel=mgs5vr::kitPanel(kit.page,hintSource.wristPanel,head);
+        if(mgs5vr::panelFacesBothEyes(panel.pose,hintEyes))kitPose=panel.pose;
+    }
     const uint32_t extraPass=opticView?1u:0u;
     mgs5vr::setCabinCoverOpening(source.pair.sample.controllers.openingPropsActive
         ?source.pair.sample.controllers.openingBench.lidOpen:0.f);
-    for(uint32_t pass=0;pass<(extraPass?5u:2u);++pass){
-        sceneRenderPass=pass;
-        const bool headPreparation=extraPass&&pass<2;
-        const bool lensPass=extraPass&&pass==2;
-        const bool restoreHead=extraPass&&pass>=3;
-        const uint32_t eye=restoreHead?pass-3:pass;
-        // Share this pass role with native UI workers and custom markers.
-        // Equipping binoculars is not recon vision; the source-frame optic
-        // must be aligned with the eye. A rifle's lens is never binoculars.
-        const auto hudView=mgs5vr::hudViewForPass(eye,optic.held&&optic.active
-            &&optic.pose.tracked&&optic.pose.kind==mgs5vr::OpticKind::binocular);
-        saved.restore();eyeViewport=source.viewport;clipProjection=gpuProjection=false;
-        drawingEye={lensPass?*opticView:source.pair.sample.views[eye],id,source.pair.sample.trackingSequence,status.activation,source.pair.sample.sampleTime,eye,false,false};
-        // FOX sky/lighting expects a centered render projection. Keep the
-        // runtime's asymmetric optics separately and crop the enclosing image
-        // at submission. The handheld camera alone owns magnification.
-        drawingEye.displayFov=drawingEye.view.fov;
-        drawingEye.magnification=1.f;
-        const auto renderFov=mgs5vr::enclosingEyeFov(drawingEye.displayFov);
-        if(!renderFov){complete=false;sceneFailure=4;break;}
-        drawingEye.view.fov=*renderFov;
-        const auto native=lensPass&&rocketView?mgs5vr::rocketArmRenderPose(source.pair.sample.rocketArmCamera).value_or(source.pair.sample.rocketArmCamera)
-            :mgs5vr::nativeEyePose(source.pair.sample.nativePose,source.pair.sample.headPose,drawingEye.view.pose);
-        alignas(16) auto nativeValues=values(native);
-        alignas(16) std::array<float,16> eyeWorld{},eyeView{};
-        alignas(16) std::array<unsigned char,0x140> inverseInput{};
-        std::memcpy(inverseInput.data()+layout.inversePose,nativeValues.data(),sizeof(nativeValues));
-        originalWorld(nativeValues.data(),eyeWorld.data());originalView(inverseInput.data(),eyeView.data());
-        const auto eyeInverseError=std::max(inverseError(eyeWorld,eyeView),inverseError(eyeView,eyeWorld));
-        if(eyeInverseError>=0.003f){
-            std::ostringstream failure;failure.precision(9);
-            failure<<"Native eye inverse rejected source="<<id<<" lens="<<lensPass
-                <<" rocket="<<rocketGuidance<<" error="<<eyeInverseError<<" pose=";
-            for(const auto value:nativeValues)failure<<value<<',';
-            mgs5vr::log(failure.str());
-            // A rejected remote-camera transform has no authority over the
-            // already captured, valid Snake eyes. Restore those head passes
-            // without this frame's feed; never trigger the theatre fallback.
-            if(lensPass&&rocketGuidance){opticScene.Reset();continue;}
-            complete=false;sceneFailure=3;break;
-        }
-        std::memcpy(reinterpret_cast<void*>(source.grCamera+0x30),eyeWorld.data(),sizeof(eyeWorld));
-        std::memcpy(reinterpret_cast<void*>(source.grCamera+0x70),eyeView.data(),sizeof(eyeView));
-        // Until per-eye temporal resources are isolated, publish a zero-motion
-        // camera history. This avoids introducing the opposite eye's history.
-        std::memcpy(reinterpret_cast<void*>(source.grCamera+0xb0),eyeView.data(),sizeof(eyeView));
-        if(!titleSurface)saved.applyTrackedNearPlane();
-        if(!titleSurface&&!source.pair.sample.controllers.authoredCamera)saved.applyGzTrackedFocus();
-        // The viewport builder can consume adaptation data too. Own the lens
-        // state before any native viewport work, and restore it on early exits.
-        std::optional<LensExposureGuard> exposure;
-        if(!restoreHead)exposure.emplace(lensPass,source.viewport,
-            optic.held?1:scope.weaponIdentity,id,mgs5vr::steadyMilliseconds());
-        {
-            // FOX records its opaque/depth passes while building the viewport,
-            // before originalScene composites it. Keep the same eye publication
-            // around that work, and refresh its projection at the native upload.
-            std::optional<mgs5vr::OpticNativeLightingScope> lighting;
-            std::optional<mgs5vr::OpticLightingMatrix> binocularWorld;
-            if(!restoreHead&&!lensPass){
-                if(optic.held&&optic.pose.tracked&&optic.pose.kind==mgs5vr::OpticKind::binocular){
-                    const auto body=mgs5vr::nativeTrackedPose(source.pair.sample.nativePose,source.pair.sample.headPose,optic.pose.renderBody);
-                    alignas(16) auto bodyValues=values(body);binocularWorld.emplace();originalWorld(bodyValues.data(),binocularWorld->data());
-                }
-                auto pendingEye=drawingEye;pendingEye.projected=true;
-                const auto pendingProjection=field<std::array<float,16>>(reinterpret_cast<void*>(source.viewport),layout.gpuProjection);
-                lighting.emplace(pendingEye,source.grCamera,eyeView,pendingProjection,true,binocularWorld?&*binocularWorld:nullptr);
-                viewportLighting=&*lighting;
-            }
-            originalViewport(reinterpret_cast<void*>(source.viewport),0);
-            viewportLighting=nullptr;
-        }
-        if(!clipProjection||!gpuProjection){complete=false;sceneFailure=4;break;}
-        if(lensPass)saved.preserveOpticVisibility();
-        // Keep native visibility preparation independent of the telescope's
-        // narrow raster FOV. Update scalar consumers only after clip/GPU build.
-        // The optical raster has its own narrow projection. Keep the shared
-        // camera's focal/LOD consumers on the HMD scale: those native jobs
-        // outlive this draw and must not cull the peripheral world as though
-        // the user were looking only through the magnified camera.
-        saved.applyNativeProjectionScales(lensPass
-            ?mgs5vr::enclosingEyeFov(source.pair.sample.views[0].fov).value_or(source.pair.sample.views[0].fov)
-            :drawingEye.view.fov);
-        std::memcpy(reinterpret_cast<void*>(source.viewport+layout.previousView),eyeView.data(),sizeof(eyeView));
-        std::memcpy(reinterpret_cast<void*>(source.viewport+layout.previousProjection),reinterpret_cast<void*>(source.viewport+layout.gpuProjection),sizeof(eyeView));
-        drawingEye.projected=true;
-        const auto eyeProjection=field<std::array<float,16>>(reinterpret_cast<void*>(source.viewport),layout.gpuProjection);
-        mgs5vr::setUiRenderSource(drawingEye,source.grCamera,eyeView,eyeProjection,source.pair.sample,authoredView,authoredProjection,hudView);
-        mgs5vr::ReconModelVisibilityScope reconVisibility(source.pair.sample.controllers.hudMode,
-            hudView,source.pair.sample.controllers.binocularActorGlow);
-        if(!restoreHead){
-            // Observe the native lighting on this exact synchronous replay;
-            // never borrow the handheld lens pass or a newer camera pose.
-            std::optional<mgs5vr::OpticLightingMatrix> binocularWorld;
-            if(!lensPass&&optic.held&&optic.pose.tracked
-               &&optic.pose.kind==mgs5vr::OpticKind::binocular){
-                const auto body=mgs5vr::nativeTrackedPose(source.pair.sample.nativePose,
-                    source.pair.sample.headPose,optic.pose.renderBody);
-                alignas(16) auto bodyValues=values(body);
-                binocularWorld.emplace();
-                originalWorld(bodyValues.data(),binocularWorld->data());
-            }
-            mgs5vr::OpticNativeLightingScope lightingSource(drawingEye,source.grCamera,
-                eyeView,eyeProjection,!lensPass,
-                binocularWorld?&*binocularWorld:nullptr);
-            result=originalScene(render,graphics,task,worker);
-        }
-        exposure.reset();
-        mgs5vr::clearUiRenderSource();
-        // Native passes may finish and replace the current deferred context.
-        const auto afterOwner=field<uintptr_t>(graphics,layout.graphicsContext);
-        auto* afterContext=afterOwner?field<ID3D11DeviceContext*>(reinterpret_cast<void*>(afterOwner),8):nullptr;
-        if(!lensPass&&!restoreHead)mgs5vr::snapshotNativeEyeDepth(afterContext,drawingEye);
-        if(headPreparation||restoreHead){
-            if(!opticHeadScenes[eye].transfer(afterContext,id,restoreHead)){complete=false;sceneFailure=8;break;}
-            if(headPreparation)continue;
-        }
-        if(lensPass){
-            // This texture is separate from the stereo mailbox. Capturing an
-            // unfinished eye into the mailbox can publish a partial pair and
-            // later overwrite pixels that the XR compositor is still reading.
-            std::array<float,16> opticProjection{};
-            std::memcpy(opticProjection.data(),reinterpret_cast<void*>(source.viewport+layout.gpuProjection),sizeof(opticProjection));
-            if(!mgs5vr::capturePhysicalOpticScene(afterContext,eyeView,opticProjection,native.position,opticScene.GetAddressOf(),
-                !rocketGuidance&&!studioCamera&&mgs5vr::worldHudVisible(source.pair.sample.controllers.hudMode,hudView),&markerSnapshot,source.pair.sample.controllers.enemyMarkerScale))
-                mgs5vr::log("Physical optic scene copy unavailable; retaining normal head views");
-            if(studioCamera&&opticScene&&studio->shutter>mgs5vr::acceptedStudioShutter())
-                mgs5vr::captureStudioPhoto(afterContext,opticScene.Get(),studio->shutter);
-            continue;
-        }
+    // The eye draw and the final overlays may be separated by the lens.
+    // Preserve each eye's exact transforms. Rebuilding the viewport for
+    // overlays also records native opaque/depth work and can change the
+    // projection after the saved colour and depth have already been drawn.
+    struct HeadDraw {
+        mgs5vr::EyeFrame frame{};
+        mgs5vr::Pose native{};
+        std::array<float,16> view{},projection{};
+        mgs5vr::HudView hud{};
+    };
+    std::array<HeadDraw,2> heads{};
+    const auto finishHead=[&](ID3D11DeviceContext* afterContext,const HeadDraw& head){
+        drawingEye=head.frame;
+        const auto eye=drawingEye.eye;
+        const auto& native=head.native;
+        const auto& eyeView=head.view;
+        const auto& eyeProjection=head.projection;
+        const auto hudView=head.hud;
+        const auto& skinForLight=source.pair.sample;
+        const auto& handsForLight=skinForLight.controllers;
+        const bool cabinLight=handsForLight.openingPropsActive||handsForLight.cabinPlay;
+        const bool physicalProps=cabinLight||skinForLight.itemPocket||skinForLight.sidearmHolster
+            ||skinForLight.reloadRig||handsForLight.optic.held||(studio&&studio->available&&studio->cameraHand>=0);
+        // Meter the native scene once for this pair before the first late prop.
+        const mgs5vr::PropLightScope propLighting(physicalProps?afterContext:nullptr,drawingEye,eyeView,cabinLight);
         if(afterContext&&source.pair.sample.controllers.openingPropsActive){
             // The title camera is the only authenticated native cabin anchor
             // currently available. Keep the props in that same FOX frame so
@@ -1028,59 +919,146 @@ __declspec(noinline) uintptr_t scene(void* render,void* graphics,void* task,uint
             const auto titleOrigin=cabin.openingWorldAnchored?cabin.openingWorldOrigin:
                 mgs5vr::nativeTrackedPose(source.pair.sample.nativePose,source.pair.sample.headPose,cabin.openingOrigin);
             const auto& bench=cabin.openingBench;
-            const auto propWorld=[&](mgs5vr::Vec3 offset,float scale,mgs5vr::Quat orientation=mgs5vr::Quat{}){
-                const auto prop=mgs5vr::compose(titleOrigin,mgs5vr::Pose{orientation,offset});
-                alignas(16) auto propValues=values(prop);std::array<float,16> world{};
-                originalWorld(propValues.data(),world.data());
-                // FMDL vertices are authored in meters. Uniformly scale only
-                // the local basis, never the translated cabin position.
-                for(size_t i=0;i<12;++i)world[i]*=scale;
+            const auto propWorld=[&](mgs5vr::Pose pose){
+                alignas(16) auto propValues=values(mgs5vr::compose(titleOrigin,pose));
+                std::array<float,16> world{};originalWorld(propValues.data(),world.data());
                 return world;
             };
-            std::array<std::array<float,16>,7> openingWorlds{};
-            openingWorlds[0]=propWorld(bench.player.position,1,bench.player.orientation);
-            for(size_t i=0;i<bench.tapes.size();++i)
-                openingWorlds[i+1]=propWorld(bench.tapes[i].pose.position,1,bench.tapes[i].pose.orientation);
-             // The rack is an owned visual aid.  Animals are never drawn from
-             // poses supplied by the VR layer: TppBuddyDog2/TppRat must own
-             // their meshes, bones, animation, and world position.
-            mgs5vr::drawOpeningProps(afterContext,openingWorlds,eyeView,eyeProjection,
-                 propWorld(bench.layout.eject,1,bench.layout.player.orientation),drawingEye,bench.lidOpen,
-                 source.pair.sample.controllers.openingSelection);
+            mgs5vr::CabinDeckMatrices deck{};
+            deck.slot=propWorld(bench.layout.slot);
+            const auto key=[&](mgs5vr::Pose pose,float travel){
+                return propWorld(mgs5vr::compose(pose,mgs5vr::Pose{{},{0,0,-.0018f*travel}}));
+            };
+            deck.eject=key({bench.player.orientation,bench.layout.eject},bench.ejectTravel);
+            deck.play=key(mgs5vr::compose(bench.player,mgs5vr::Pose{{},mgs5vr::cabinPlayKey}),bench.playTravel);
+            for(size_t i=0;i<bench.tapes.size();++i)deck.tapes[i]=propWorld(bench.tapes[i].pose);
+            mgs5vr::drawOpeningProps(afterContext,bench,deck,eyeView,eyeProjection,drawingEye);
         }
         if(afterContext&&studio&&studio->available&&!studio->keyboardOnly){
             const auto matrix=[&](mgs5vr::Pose pose){alignas(16) auto v=values(pose);std::array<float,16> world{};
                 originalWorld(v.data(),world.data());return world;};
             const auto& sample=source.pair.sample;
-            const auto room=mgs5vr::nativeTrackedPose(sample.nativePose,sample.headPose,studio->roomTracking);
+            const bool anchoredCabin=studio->cabin&&sample.controllers.openingWorldAnchored;
+            const auto room=anchoredCabin
+                ?mgs5vr::compose(sample.controllers.openingWorldOrigin,sample.controllers.openingLayout.room)
+                :mgs5vr::nativeTrackedPose(sample.nativePose,sample.headPose,studio->roomTracking);
+            const auto cameraWorld=anchoredCabin&&studio->cameraHand<0
+                ?mgs5vr::compose(room,mgs5vr::compose(mgs5vr::inverse(studio->roomTracking),studio->camera))
+                :mgs5vr::nativeTrackedPose(sample.nativePose,sample.headPose,studio->camera);
             mgs5vr::CabinStudioMatrices matrices{};
-            matrices.camera=matrix(mgs5vr::nativeTrackedPose(sample.nativePose,sample.headPose,studio->camera));
-            for(size_t i=0;i<6;++i)matrices.controls[i]=matrix(mgs5vr::nativeTrackedPose(sample.nativePose,sample.headPose,
-                mgs5vr::studioControlPose(studio->camera,static_cast<mgs5vr::StudioControl>(i))));
-            matrices.cameraStatus=matrix(mgs5vr::nativeTrackedPose(sample.nativePose,sample.headPose,
-                mgs5vr::compose(studio->camera,mgs5vr::Pose{{},{-.012f,.038f,.039f}})));
+            // The photo tool shares the outer hip with the sortie sidearm.
+            // Keep its existing grip, paper and keyboard interactions, and
+            // bring its housing into view when the player picks it up.
+            matrices.showCamera=!sample.sortieCargoPockets||!studio->fieldCameraHolster||studio->cameraHand>=0;
+            matrices.camera=matrix(cameraWorld);
+            for(size_t i=0;i<6;++i){
+                auto button=mgs5vr::studioControlPose(cameraWorld,static_cast<mgs5vr::StudioControl>(i));
+                if(studio->pressedControl==static_cast<int>(i))
+                    button=mgs5vr::compose(button,mgs5vr::Pose{{},{0,0,-.0016f}});
+                matrices.controls[i]=matrix(button);
+            }
+            matrices.cameraStatus=matrix(mgs5vr::compose(cameraWorld,mgs5vr::Pose{{},mgs5vr::studioStatusCenter}));
+            matrices.finder=matrix(mgs5vr::compose(cameraWorld,mgs5vr::Pose{{},mgs5vr::studioFinderCenter}));
+            for(size_t side=0;side<2;++side){
+                const bool pressed=studio->shutterDown&&studio->cameraHand==static_cast<int>(side);
+                matrices.shutters[side]=matrix(mgs5vr::compose(cameraWorld,mgs5vr::Pose{{},mgs5vr::studioShutterCenter(side,pressed)}));
+            }
             for(const auto& paper:studio->papers)matrices.papers.push_back(matrix(paper.field
                 ?mgs5vr::nativeTrackedPose(sample.nativePose,sample.headPose,paper.fieldPose)
                 :mgs5vr::compose(room,paper.pose)));
             if(studio->cabin){
                 matrices.marker=matrix(mgs5vr::compose(room,studio->marker));
                 matrices.notes=matrix(mgs5vr::compose(room,mgs5vr::Pose{{},mgs5vr::studioNotesHome}));
+                matrices.padFace=matrix(mgs5vr::compose(room,mgs5vr::Pose{{-.70710678f,0,0,.70710678f},mgs5vr::studioNotesHome}));
+                for(size_t i=0;i<studio->pinTarget.size();++i)
+                    if(studio->pinTarget[i])matrices.placement[i]=matrix(mgs5vr::compose(room,*studio->pinTarget[i]));
             }
             if(studio->editor>=0){
-                for(size_t key=0;key<44;++key)matrices.keys[key]=matrix(mgs5vr::compose(room,mgs5vr::studioKeyPose(studio->keyboard,key)));
-                matrices.paperConfirmation=matrix(mgs5vr::compose(room,mgs5vr::compose(studio->keyboard,mgs5vr::Pose{{},{0,.13f,0}})));
+                matrices.keyboard=matrix(mgs5vr::compose(room,studio->keyboard));
+                for(size_t key=0;key<44;++key){
+                    if(studio->confirmPaper&&key!=33&&key!=43)continue;
+                    auto pose=mgs5vr::studioEditorKeyPose(*studio,key);
+                    if(studio->pressedKey==static_cast<int>(key))pose=mgs5vr::compose(pose,mgs5vr::Pose{{},{0,0,-.0018f}});
+                    matrices.keys[key]=matrix(mgs5vr::compose(room,pose));
+                }
+                const auto keyboard=mgs5vr::compose(room,studio->keyboard);
+                matrices.caption=matrix(mgs5vr::compose(keyboard,mgs5vr::Pose{{},{0,.078f,0}}));
+                matrices.paperConfirmation=matrices.keyboard;
             }
             mgs5vr::drawCabinStudio(afterContext,*studio,matrices,eyeView,eyeProjection,drawingEye,studioCamera?opticScene.Get():nullptr);
+        }
+        if(afterContext&&!source.pair.sample.menuOpen){
+            const auto worldFromMount=[&](mgs5vr::Pose pose){
+                alignas(16) auto v=values(pose);
+                // Retail writes its output with MOVAPS. The return type itself
+                // must be aligned even when MSVC elides a copy into the caller.
+                struct alignas(16) NativeWorld {std::array<float,16> values;};
+                NativeWorld world{};
+                originalWorld(v.data(),world.values.data());
+                return world;
+            };
+            const auto& devices=source.pair.sample.fieldDevicePose;
+            const auto& skin=source.pair.sample;
+            if(skin.itemPocket||skin.sidearmHolster||skin.reloadRig){
+                mgs5vr::PouchRenderList items{};
+                items.closedCompartments=skin.sortieCargoPockets;
+                if(const auto& reload=skin.reloadRig){
+                    items.ammoCode=reload->id.ammo;
+                    items.dry=skin.controllers.reload.dry&&skin.controllers.reload.id==reload->id;
+                    items.ammoDock=worldFromMount(reload->pouch).values;
+                    // The spare stays in its holder during extraction. The
+                    // player can bring the old magazine back over this spot.
+                    if(reload->spareVisible){
+                        items.parkedAmmo=worldFromMount(reload->spare).values;
+                        items.showParkedAmmo=true;
+                    }
+                    if(reload->loose){
+                        items.showLooseAmmo=true;
+                        items.looseAmmo=worldFromMount(*reload->loose).values;
+                    }
+                }
+                if(skin.sidearmHolster){
+                    items.hasHolster=true;items.holster=worldFromMount(*skin.sidearmHolster).values;
+                    items.sidearmCode=skin.sidearmCode;
+                    items.lightChannel=skin.sidearmLightChannel;
+                }
+                if(skin.sidearmLight){
+                    items.hasLight=true;
+                    items.sidearmLight=worldFromMount(*skin.sidearmLight).values;
+                }
+                if(skin.sidearmMagazine){
+                    items.sidearmMagazine=worldFromMount(*skin.sidearmMagazine).values;
+                    items.sidearmAmmoCode=skin.sidearmAmmoCode;
+                }
+                if(skin.sidearmReceiver){items.hasSidearm=true;items.sidearm=worldFromMount(*skin.sidearmReceiver).values;}
+                for(size_t i=0;i<items.equipment.size();++i){
+                    auto entry=skin.pouchContents[i];
+                    if(!entry.equipment)continue;
+                    const bool carried=skin.controllers.pouchGrip&&skin.controllers.pouchGrip->index==i&&skin.carriedPouchItem;
+                    if(items.closedCompartments&&!carried)continue;
+                    if(!items.closedCompartments)items.compartments[i]=worldFromMount(entry.world).values;
+                    if(carried)entry=*skin.carriedPouchItem;
+                    else entry.world=mgs5vr::pocketMesh(entry.world,entry.equipment);
+                    items.equipment[i]=entry.equipment;
+                    alignas(16) auto v=values(entry.world);
+                    originalWorld(v.data(),items.worlds[i].data());
+                }
+                mgs5vr::drawPouchContents(afterContext,items,eyeView,eyeProjection,drawingEye);
+            }
+            if(devices[0]&&(!skin.sortieCargoPockets||skin.controllers.palmFromFieldDevice[0]))
+                mgs5vr::drawStowedIdroid(afterContext,worldFromMount(*devices[0]).values,eyeView,eyeProjection,drawingEye);
+            if(devices[1]&&(!skin.sortieCargoPockets||skin.controllers.palmFromFieldDevice[1])
+               &&!optic.held&&!source.pair.sample.controllers.binocularSelected)
+                mgs5vr::drawPhysicalBinoculars(afterContext,worldFromMount(*devices[1]).values,eyeView,
+                    eyeProjection,1.f,nullptr,false,&drawingEye);
         }
         if(afterContext&&optic.held&&optic.pose.tracked&&optic.pose.kind==mgs5vr::OpticKind::binocular){
             const auto body=mgs5vr::nativeTrackedPose(source.pair.sample.nativePose,
                 source.pair.sample.headPose,optic.pose.renderBody);
             alignas(16) auto bodyValues=values(body);
             alignas(16) std::array<float,16> bodyWorld{};
-            std::array<float,16> projection{};
             originalWorld(bodyValues.data(),bodyWorld.data());
-            std::memcpy(projection.data(),reinterpret_cast<void*>(source.viewport+layout.gpuProjection),sizeof(projection));
-            mgs5vr::drawPhysicalBinoculars(afterContext,bodyWorld,eyeView,projection,
+            mgs5vr::drawPhysicalBinoculars(afterContext,bodyWorld,eyeView,eyeProjection,
                 source.pair.sample.controllers.magnification,opticScene.Get(),
                 // Raising the ocular to either eye opens its physical lens
                 // for both eyes. Independent pupil-radius gates left the
@@ -1090,10 +1068,9 @@ __declspec(noinline) uintptr_t scene(void* render,void* graphics,void* task,uint
         if(afterContext&&scopeView&&mgs5vr::weaponScopeEyeVisible(scope,source.pair.sample.views[eye].pose)){
             const auto ocular=mgs5vr::nativeTrackedPose(source.pair.sample.nativePose,source.pair.sample.headPose,scope.ocular);
             alignas(16) auto ocularValues=values(ocular);
-            alignas(16) std::array<float,16> ocularWorld{},projection{};
+            alignas(16) std::array<float,16> ocularWorld{};
             originalWorld(ocularValues.data(),ocularWorld.data());
-            std::memcpy(projection.data(),reinterpret_cast<void*>(source.viewport+layout.gpuProjection),sizeof(projection));
-            mgs5vr::drawPhysicalWeaponScope(afterContext,ocularWorld,eyeView,projection,scope.radius,scope.magnification,opticScene.Get(),scope.dotReticle,scope.opaqueAtOnePower);
+            mgs5vr::drawPhysicalWeaponScope(afterContext,ocularWorld,eyeView,eyeProjection,scope.radius,scope.magnification,opticScene.Get(),scope.dotReticle,scope.opaqueAtOnePower);
         }
         const auto& wrist=source.pair.sample;
         if(afterContext&&rocketView&&opticScene){
@@ -1135,6 +1112,11 @@ __declspec(noinline) uintptr_t scene(void* render,void* graphics,void* task,uint
             alignas(16) std::array<float,16> hintWorld{};
             originalWorld(hintPose.data(),hintWorld.data());
             mgs5vr::drawAccWristHint(afterContext,hintWorld,eyeView,eyeProjection,hintBinding);
+        }else if(afterContext&&kitPose&&!titleSurface){
+            alignas(16) auto pose=values(*kitPose);
+            alignas(16) std::array<float,16> world{};
+            originalWorld(pose.data(),world.data());
+            mgs5vr::drawWristKit(afterContext,world,eyeView,eyeProjection,kit,drawingEye);
         }
         if(afterContext&&!titleSurface&&wrist.playerOwner&&wrist.controllers.eyepatch
            &&!wrist.controllers.frontEnd&&!wrist.controllers.scriptedDemo){
@@ -1147,6 +1129,152 @@ __declspec(noinline) uintptr_t scene(void* render,void* graphics,void* task,uint
         // there is deliberately no generated instruction-card draw here.
         try{if(mgs5vr::captureSceneEye(afterContext,drawingEye))++sceneCopies;else {complete=false;sceneFailure=5;}}
         catch(const std::exception& ex){complete=false;sceneFailure=7;mgs5vr::log(std::string("Native eye capture: ")+ex.what());}
+    };
+    const auto currentContext=[&]{
+        const auto owner=field<uintptr_t>(graphics,layout.graphicsContext);
+        return owner?field<ID3D11DeviceContext*>(reinterpret_cast<void*>(owner),8):nullptr;
+    };
+    for(uint32_t pass=0;pass<2+extraPass;++pass){
+        sceneRenderPass=pass;
+        const bool lensPass=extraPass&&pass==2;
+        const bool rocketPass=lensPass&&rocketView.has_value();
+        const uint32_t eye=pass;
+        // Share this pass role with native UI workers and custom markers.
+        // Equipping binoculars is not recon vision; the source-frame optic
+        // must be aligned with the eye. A rifle's lens is never binoculars.
+        const auto hudView=mgs5vr::hudViewForPass(eye,optic.held&&optic.active
+            &&optic.pose.tracked&&optic.pose.kind==mgs5vr::OpticKind::binocular);
+        saved.restore();eyeViewport=source.viewport;clipProjection=gpuProjection=false;
+        drawingEye={lensPass?*opticView:source.pair.sample.views[eye],id,source.pair.sample.trackingSequence,status.activation,source.pair.sample.sampleTime,eye,false,false};
+        if(!lensPass)drawingEye.delivery=drawOwner;
+        // FOX sky/lighting expects a centered render projection. Keep the
+        // runtime's asymmetric optics separately and crop the enclosing image
+        // at submission. The handheld camera alone owns magnification.
+        drawingEye.displayFov=drawingEye.view.fov;
+        drawingEye.magnification=1.f;
+        const auto renderFov=mgs5vr::enclosingEyeFov(drawingEye.displayFov);
+        if(!renderFov){complete=false;sceneFailure=4;break;}
+        drawingEye.view.fov=*renderFov;
+        const auto native=rocketPass?*rocketPose
+            :mgs5vr::nativeEyePose(source.pair.sample.nativePose,source.pair.sample.headPose,drawingEye.view.pose);
+        alignas(16) auto nativeValues=values(native);
+        alignas(16) std::array<float,16> eyeWorld{},eyeView{};
+        alignas(16) std::array<unsigned char,0x140> inverseInput{};
+        std::memcpy(inverseInput.data()+layout.inversePose,nativeValues.data(),sizeof(nativeValues));
+        originalWorld(nativeValues.data(),eyeWorld.data());originalView(inverseInput.data(),eyeView.data());
+        const auto eyeInverseError=std::max(inverseError(eyeWorld,eyeView),inverseError(eyeView,eyeWorld));
+        if(eyeInverseError>=0.003f){
+            std::ostringstream failure;failure.precision(9);
+            failure<<"Native eye inverse rejected source="<<id<<" lens="<<lensPass
+                <<" rocket="<<rocketGuidance<<" error="<<eyeInverseError<<" pose=";
+            for(const auto value:nativeValues)failure<<value<<',';
+            mgs5vr::log(failure.str());
+            // A rejected remote-camera transform has no authority over the
+            // already captured, valid Snake eyes. Restore those head passes
+            // without this frame's feed; never trigger the theatre fallback.
+            if(lensPass&&rocketGuidance){opticScene.Reset();continue;}
+            complete=false;sceneFailure=3;break;
+        }
+        std::memcpy(reinterpret_cast<void*>(source.grCamera+0x30),eyeWorld.data(),sizeof(eyeWorld));
+        std::memcpy(reinterpret_cast<void*>(source.grCamera+0x70),eyeView.data(),sizeof(eyeView));
+        // Until per-eye temporal resources are isolated, publish a zero-motion
+        // camera history. This avoids introducing the opposite eye's history.
+        std::memcpy(reinterpret_cast<void*>(source.grCamera+0xb0),eyeView.data(),sizeof(eyeView));
+        if(!titleSurface&&!rocketPass)saved.applyTrackedNearPlane();
+        if(!titleSurface&&!source.pair.sample.controllers.authoredCamera)saved.applyGzTrackedFocus();
+        // The viewport builder can consume adaptation data too. Own the lens
+        // state before any native viewport work, and restore it on early exits.
+        std::optional<LensExposureGuard> exposure;
+        exposure.emplace(lensPass,source.viewport,
+            rocketPass?std::numeric_limits<uint64_t>::max():optic.held?1:scope.weaponIdentity,id,mgs5vr::steadyMilliseconds());
+        {
+            // FOX records its opaque/depth passes while building the viewport,
+            // before originalScene composites it. Keep the same eye publication
+            // around that work, and refresh its projection at the native upload.
+            std::optional<mgs5vr::OpticNativeLightingScope> lighting;
+            std::optional<mgs5vr::OpticLightingMatrix> binocularWorld;
+            if(!lensPass){
+                if(optic.held&&optic.pose.tracked&&optic.pose.kind==mgs5vr::OpticKind::binocular){
+                    const auto body=mgs5vr::nativeTrackedPose(source.pair.sample.nativePose,source.pair.sample.headPose,optic.pose.renderBody);
+                    alignas(16) auto bodyValues=values(body);binocularWorld.emplace();originalWorld(bodyValues.data(),binocularWorld->data());
+                }
+                auto pendingEye=drawingEye;pendingEye.projected=true;
+                const auto pendingProjection=field<std::array<float,16>>(reinterpret_cast<void*>(source.viewport),layout.gpuProjection);
+                lighting.emplace(pendingEye,source.grCamera,eyeView,pendingProjection,true,binocularWorld?&*binocularWorld:nullptr);
+                viewportLighting=&*lighting;
+            }
+            originalViewport(reinterpret_cast<void*>(source.viewport),0);
+            viewportLighting=nullptr;
+        }
+        if(!clipProjection||!gpuProjection){complete=false;sceneFailure=4;break;}
+        // A remote projectile camera can be entirely outside Snake's view.
+        // Keep the native planes just built from its position. Hand-held
+        // optics still share the head's prepared visibility volume.
+        if(lensPass&&!rocketPass)saved.preserveOpticVisibility();
+        // Keep native visibility preparation independent of the telescope's
+        // narrow raster FOV. Update scalar consumers only after clip/GPU build.
+        // The optical raster has its own narrow projection. Keep the shared
+        // camera's focal/LOD consumers on the HMD scale: those native jobs
+        // outlive this draw and must not cull the peripheral world as though
+        // the user were looking only through the magnified camera.
+        if(!rocketPass)saved.applyNativeProjectionScales(lensPass
+            ?mgs5vr::enclosingEyeFov(source.pair.sample.views[0].fov).value_or(source.pair.sample.views[0].fov)
+            :drawingEye.view.fov);
+        std::memcpy(reinterpret_cast<void*>(source.viewport+layout.previousView),eyeView.data(),sizeof(eyeView));
+        std::memcpy(reinterpret_cast<void*>(source.viewport+layout.previousProjection),reinterpret_cast<void*>(source.viewport+layout.gpuProjection),sizeof(eyeView));
+        drawingEye.projected=true;
+        const auto eyeProjection=field<std::array<float,16>>(reinterpret_cast<void*>(source.viewport),layout.gpuProjection);
+        mgs5vr::setUiRenderSource(drawingEye,source.grCamera,eyeView,eyeProjection,source.pair.sample,authoredView,authoredProjection,hudView);
+        mgs5vr::ReconModelVisibilityScope reconVisibility(source.pair.sample.controllers.hudMode,
+            hudView,source.pair.sample.controllers.binocularActorGlow);
+        {
+            // Observe the native lighting on this exact synchronous replay;
+            // never borrow the handheld lens pass or a newer camera pose.
+            std::optional<mgs5vr::OpticLightingMatrix> binocularWorld;
+            if(!lensPass&&optic.held&&optic.pose.tracked
+               &&optic.pose.kind==mgs5vr::OpticKind::binocular){
+                const auto body=mgs5vr::nativeTrackedPose(source.pair.sample.nativePose,
+                    source.pair.sample.headPose,optic.pose.renderBody);
+                alignas(16) auto bodyValues=values(body);
+                binocularWorld.emplace();
+                originalWorld(bodyValues.data(),binocularWorld->data());
+            }
+            mgs5vr::OpticNativeLightingScope lightingSource(drawingEye,source.grCamera,
+                eyeView,eyeProjection,!lensPass,
+                binocularWorld?&*binocularWorld:nullptr);
+            result=originalScene(render,graphics,task,worker);
+        }
+        exposure.reset();
+        mgs5vr::clearUiRenderSource();
+        // Native passes may finish and replace the current deferred context.
+        auto* afterContext=currentContext();
+        if(lensPass){
+            // This texture is separate from the stereo mailbox. Capturing an
+            // unfinished eye into the mailbox can publish a partial pair and
+            // later overwrite pixels that the XR compositor is still reading.
+            if(!mgs5vr::capturePhysicalOpticScene(afterContext,eyeView,eyeProjection,native.position,opticScene.GetAddressOf(),
+                !rocketGuidance&&!studioCamera&&mgs5vr::worldHudVisible(source.pair.sample.controllers.hudMode,hudView),&markerSnapshot,source.pair.sample.controllers.enemyMarkerScale))
+                mgs5vr::log("Physical optic scene copy unavailable; retaining normal head views");
+            if(studioCamera&&opticScene&&studio->shutter>mgs5vr::acceptedStudioShutter())
+                mgs5vr::captureStudioPhoto(afterContext,opticScene.Get(),studio->shutter);
+            continue;
+        }
+        mgs5vr::snapshotNativeEyeDepth(afterContext,drawingEye);
+        heads[eye]={drawingEye,native,eyeView,eyeProjection,hudView};
+        if(!extraPass)finishHead(afterContext,heads[eye]);
+        else if(!opticHeadScenes[eye].transfer(afterContext,id,false)){
+            complete=false;sceneFailure=8;break;
+        }
+    }
+    if(extraPass&&complete){
+        saved.restore();eyeViewport=0;
+        for(uint32_t eye=0;eye<2&&complete;++eye){
+            auto* afterContext=currentContext();
+            if(!opticHeadScenes[eye].transfer(afterContext,id,true)){
+                complete=false;sceneFailure=8;break;
+            }
+            finishHead(afterContext,heads[eye]);
+        }
     }
     if(titleSurface){
         // Late native Title layers finish after this scene callback. Leave a
@@ -1175,7 +1303,7 @@ __declspec(noinline) float* world(void* input,float* output){
     const auto source=reinterpret_cast<uintptr_t>(input);
     if(caller==base+layout.worldReturn){
         if(renderBuild==mgs5vr::RenderBuild::groundZeroes_1_0_0_5){
-            const auto menu=mgs5vr::gzInputState().menu;
+            const auto menu=mgs5vr::gzMenuState();
             if(menu)mgs5vr::headCamera().setNativeMenuOpen(menu->pause||menu->idroid,menu->idroid,menu->pause);
         }
         if(const auto menu=mgs5vr::nativeMenuOpen()){
@@ -1375,8 +1503,10 @@ void installRenderCamera(uintptr_t moduleBase,const std::filesystem::path& direc
     if(gz){installGzRig(base);installGzRecon(base);}
     if(!directory.empty()){
         std::filesystem::create_directories(directory);
+        std::lock_guard lock(evidenceMutex);
         evidence.open(directory/("matrices-"+std::to_string(GetCurrentProcessId())+".jsonl"));
         if(!evidence)throw std::runtime_error("Cannot open native matrix evidence");
+        reports=0;
         evidence<<std::setprecision(9)<<"{\"schema\":1,\"image_base\":"<<base<<",\"paired_native_publication\":true,\"joined_to_present\":false}\n";
     }
     struct Hook {uintptr_t rva;void* wrapper;void** original;};
@@ -1409,13 +1539,17 @@ void installRenderCamera(uintptr_t moduleBase,const std::filesystem::path& direc
     if(!gz){
         try{installUiRenderer(base);}catch(const std::exception& ex){log(std::string("Native UI integration unavailable: ")+ex.what());}
         try{installOpticMarkers(base);}catch(const std::exception& ex){log(std::string("Native optic markers unavailable: ")+ex.what());}
+        try{installFieldCollection(base);}catch(const std::exception& ex){log(std::string("Field collection unavailable: ")+ex.what());}
     }
     log(gz?"Ground Zeroes 1.0.0.5 native scene adapter installed":"The Phantom Pain 1.0.15.4 native scene adapter installed");
     log("Native camera matrix integration installed; head control remains off until explicitly toggled");
     log("Native listener integration installed; guarded by the active source camera publication");
 }
 void reportRenderCamera(){
-    if(!evidence||reports>=1024)return;
+    // Never stall Present waiting for the other reporter's file I/O.
+    std::unique_lock writer(evidenceMutex,std::try_to_lock);
+    if(!writer.owns_lock()||!evidence.is_open()||!evidence||reports>=1024)return;
+    evidence<<std::dec;
     std::array<Pair,8> snapshot;
     PresentTrace presentSnapshot;Pair failureSnapshot;std::array<ViewportSample,8> viewportSnapshot;ListenerProof audioSnapshot;
     {std::lock_guard lock(latestMutex);snapshot=latest;presentSnapshot=presentTrace;failureSnapshot=lastMatrixFailure;viewportSnapshot=viewports;audioSnapshot=listenerProof;}
@@ -1494,5 +1628,9 @@ EyeFrame observeRenderPresent(void*) noexcept {
 }
 void stopRenderCamera() noexcept {enabled.store(false);stopGzRig();stopGzRecon();stopOpticMarkers();stopUiRenderer();headCamera().cancel();try{
     {std::lock_guard lock(gzVisibilityMutex);restoreGzHeadLocked();}
-    setGzBackgroundBranch(0x75);gzBackgroundBranch=nullptr;reportRenderCamera();evidence.close();}catch(...){}}
+    setGzBackgroundBranch(0x75);gzBackgroundBranch=nullptr;
+    reportRenderCamera();
+    std::lock_guard lock(evidenceMutex);
+    if(evidence.is_open())evidence.close();
+}catch(...){}}
 }

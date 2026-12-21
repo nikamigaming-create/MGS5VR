@@ -1,4 +1,5 @@
 #pragma once
+#include "arm_ik.hpp"
 #include "controls.hpp"
 #include "core.hpp"
 #include <filesystem>
@@ -26,6 +27,7 @@ struct ControlsEditorFrame {
     float settingValue{},minimum{},maximum{},step{1};
     std::string action,binding,proposed,status,gesture{"press"};
     uint64_t milliseconds{300},revision{};
+    BodyTrackingStatus bodyTracking{};
 };
 // Patch one override while retaining comments, other actions and all tuning.
 std::string replaceControlBinding(std::string contents,std::string_view action,std::string_view binding);
@@ -42,7 +44,8 @@ public:
     // UI ray/trigger is fixed while editing, so a remapped or disabled action
     // cannot remove Confirm/Cancel. The actual game decoder remains separate.
     void update(const PhysicalControls& physical,const std::array<Pose,2>& aims,
-        const std::array<bool,2>& tracked,ControlsMode mode,const ControlBindings& bindings,uint64_t now,uint64_t epoch,bool vrEnabled=true);
+        const std::array<bool,2>& tracked,ControlsMode mode,const ControlBindings& bindings,uint64_t now,uint64_t epoch,bool vrEnabled=true,
+        BodyTrackingStatus bodyTracking={});
     void command(int control,const ControlBindings& bindings);
 private:
     ControlsEditorFrame frame_;

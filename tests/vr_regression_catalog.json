@@ -119,7 +119,9 @@
     "tools/gameplay_bot/suites/tutorial-exit-ack.json",
     "tools/gameplay_bot/suites/weapon-grip-inspection.json",
     "tools/gameplay_bot/suites/wrist-display.json",
-    "tools/gameplay_bot/suites/body-gear-observe.json"
+    "tools/gameplay_bot/suites/body-gear-observe.json",
+    "tools/gameplay_bot/suites/field-pouch-draws.json",
+    "tools/gameplay_bot/suites/field-holster-draws.json"
   ],
   "excluded_unimplemented_claims": [
     "Physical stand/crouch/prone inference.",
@@ -136,17 +138,16 @@
     "runtime": 6,
     "tooling": 5,
     "baseline_ctest_groups": 42,
-    "current_ctest_groups": 62,
-    "public_native_fixture_files": 20,
-    "features_with_registered_automated_tests": 46,
+    "current_ctest_groups": 63,
+    "public_native_fixture_files": 22,
+    "features_with_registered_automated_tests": 47,
     "features_with_auxiliary_tests_only": 1,
-    "features_without_automated_tests": 1,
+    "features_without_automated_tests": 0,
     "features_with_public_native_fixtures": 13,
     "current_candidate_continuous_passes": 0,
     "current_candidate_headset_passes": 0,
     "automated": {
-      "partial": 47,
-      "none": 1
+      "partial": 48
     },
     "native": {
       "retained_scoped": 30,
@@ -167,9 +168,9 @@
       "not_applicable": 5
     },
     "release_gate": {
-      "pending": 35,
+      "pending": 36,
       "blocked": 5,
-      "experimental": 3,
+      "experimental": 2,
       "tooling_only": 5
     },
     "features_missing_sustained_native_regression": 43,
@@ -191,10 +192,12 @@
         "src/camera_consumer.cpp",
         "src/camera_observer.cpp",
         "src/capture_hook.cpp",
+        "src/swapchain_dispatch.cpp",
         "src/core.cpp",
         "include/mgs5vr/camera_consumer.hpp",
         "include/mgs5vr/camera_observer.hpp",
         "include/mgs5vr/capture_hook.hpp",
+        "include/mgs5vr/swapchain_dispatch.hpp",
         "include/mgs5vr/core.hpp",
         "include/mgs5vr/head_camera.hpp",
         "include/mgs5vr/rocket_arm.hpp",
@@ -211,6 +214,7 @@
       "automated_tests": [
         "contracts",
         "d3d11_mailbox",
+        "independent_render_window",
         "camera_observer_passthrough",
         "gameplay_bot_contracts",
         "gameplay_presentation"
@@ -218,6 +222,7 @@
       "test_sources": [
         "tests/core_tests.cpp",
         "tests/gpu_tests.cpp",
+        "tests/render_size_tests.cpp",
         "tests/camera_observer_tests.cpp",
         "tests/optic_renderer_checks.cpp",
         "tests/gameplay_bot_tests.py",
@@ -776,6 +781,12 @@
         "include/mgs5vr/head_camera.hpp",
         "include/mgs5vr/native_actions.hpp",
         "include/mgs5vr/opening_selector.hpp",
+        "src/cabin_models.hpp",
+        "src/cabin_models.cpp",
+        "src/optic_renderer.cpp",
+        "src/render_camera.cpp",
+        "src/controller_rig.cpp",
+        "src/xr_runtime.cpp",
         "src/cabin_props.cpp",
         "src/cabin_cover.cpp",
         "include/mgs5vr/cabin_cover.hpp",
@@ -960,6 +971,7 @@
         "include/mgs5vr/input_bridge.hpp",
         "include/mgs5vr/native_actions.hpp",
         "src/native_cover.cpp",
+        "src/native_foot_stop.cpp",
         "include/mgs5vr/native_cover.hpp"
       ],
       "automated_tests": [
@@ -1144,6 +1156,9 @@
       "title": "Tracked hands, arm IK, fingers and native animation preservation",
       "kind": "gameplay",
       "source_paths": [
+        "src/xr_body_tracking.cpp",
+        "include/mgs5vr/rig_descendants.hpp",
+        "include/mgs5vr/xr_body_tracking.hpp",
         "src/controller_rig.cpp",
         "src/arm_ik.cpp",
         "include/mgs5vr/paused_rig.hpp",
@@ -1153,11 +1168,13 @@
         "include/mgs5vr/forearm_crop.hpp"
       ],
       "automated_tests": [
+        "xr_body_tracking_contract",
         "contracts",
         "community_regressions",
         "paused_modular_arms"
       ],
       "test_sources": [
+        "tests/xr_body_tracking_tests.cpp",
         "tests/core_tests.cpp",
         "tests/community_tests.cpp",
         "tests/paused_parts_tests.cpp",
@@ -1489,6 +1506,13 @@
         "include/mgs5vr/controller_rig.hpp",
         "include/mgs5vr/head_camera.hpp",
         "include/mgs5vr/gear_contact.hpp",
+        "include/mgs5vr/field_gear.hpp",
+        "src/field_gear.cpp",
+        "src/prop_lighting.hpp",
+        "src/sidearm_profiles.inc",
+        "include/mgs5vr/manual_reload.hpp",
+        "src/manual_reload.cpp",
+        "src/reload_profiles.inc",
         "tools/gameplay_bot/body_gear.py"
       ],
       "automated_tests": [
@@ -1499,12 +1523,17 @@
       "test_sources": [
         "tests/core_tests.cpp",
         "tests/community_tests.cpp",
-        "tests/gear_contact_tests.cpp"
+        "tests/gear_contact_tests.cpp",
+        "tests/field_gear_simulation.cpp",
+        "tests/manual_reload_tests.cpp",
+        "tests/reload_combinations.inc"
       ],
       "auxiliary_tests": [],
       "native_fixtures": [
         "tools/gameplay_bot/suites/weapon-grip-inspection.json",
-        "tools/gameplay_bot/suites/body-gear-observe.json"
+        "tools/gameplay_bot/suites/body-gear-observe.json",
+        "tools/gameplay_bot/suites/field-pouch-draws.json",
+        "tools/gameplay_bot/suites/field-holster-draws.json"
       ],
       "evidence_sources": [
         "docs/CURRENT.md",
@@ -1582,6 +1611,8 @@
       "source_paths": [
         "src/optic_rig.cpp",
         "src/optic_renderer.cpp",
+        "src/retail_model.cpp",
+        "src/retail_model.hpp",
         "src/controller_rig.cpp",
         "include/mgs5vr/controller_rig.hpp",
         "include/mgs5vr/optic_renderer.hpp",
@@ -1760,11 +1791,18 @@
       "source_paths": [
         "src/render_camera.cpp",
         "src/optic_renderer.cpp",
+        "src/retail_model.cpp",
+        "src/retail_model.hpp",
         "include/mgs5vr/optic_renderer.hpp",
-        "include/mgs5vr/render_camera.hpp"
+        "include/mgs5vr/render_camera.hpp",
+        "include/mgs5vr/optic_exposure.hpp"
       ],
-      "automated_tests": [],
-      "test_sources": [],
+      "automated_tests": [
+        "contracts"
+      ],
+      "test_sources": [
+        "tests/core_tests.cpp"
+      ],
       "auxiliary_tests": [],
       "native_fixtures": [],
       "evidence_sources": [
@@ -1777,8 +1815,8 @@
       ],
       "coverage": {
         "automated": {
-          "status": "none",
-          "scope": "No dedicated automated native exposure/history-isolation regression was identified. General renderer fixtures do not test this effect."
+          "status": "partial",
+          "scope": "Synthetic viewport checks cover byte-exact head and lens adaptation state restoration. Native resource swaps and visible brightness still need game review."
         },
         "native": {
           "status": "retained_scoped",
@@ -1837,6 +1875,8 @@
       "source_paths": [
         "src/optic_rig.cpp",
         "src/optic_renderer.cpp",
+        "src/retail_model.cpp",
+        "src/retail_model.hpp",
         "src/controller_rig.cpp",
         "src/xr_runtime.cpp",
         "include/mgs5vr/controller_rig.hpp",
@@ -2022,6 +2062,8 @@
         "src/optic_native_lighting_probe.cpp",
         "src/ui_clip.cpp",
         "src/optic_renderer.cpp",
+        "src/retail_model.cpp",
+        "src/retail_model.hpp",
         "include/mgs5vr/optic_material_lifecycle.hpp",
         "include/mgs5vr/optic_native_lighting_probe.hpp",
         "include/mgs5vr/optic_renderer.hpp",
@@ -2196,6 +2238,11 @@
       "title": "Wrist equipment categories, selection and cancellation",
       "kind": "gameplay",
       "source_paths": [
+        "include/mgs5vr/body_draw.hpp",
+        "src/body_draw.cpp",
+        "src/pouch_models.hpp",
+        "include/mgs5vr/wrist_kit.hpp",
+        "src/wrist_kit.cpp",
         "src/wrist_selector.cpp",
         "src/input_bridge.cpp",
         "src/ui_renderer.cpp",
@@ -2291,9 +2338,14 @@
     },
     {
       "id": "item-actions",
-      "title": "Native throw, place, detonate and item-use routes",
+      "title": "Field collection, throw, place, detonate and item use",
       "kind": "gameplay",
       "source_paths": [
+        "include/mgs5vr/hand_throw.hpp",
+        "include/mgs5vr/field_collection.hpp",
+        "src/field_collection.cpp",
+        "src/field_pickable.cpp",
+        "src/field_pickable.hpp",
         "src/input_bridge.cpp",
         "src/native_actions.cpp",
         "src/controller_rig.cpp",
@@ -2325,7 +2377,7 @@
       "coverage": {
         "automated": {
           "status": "partial",
-          "scope": "Input/context mapping and selected throw/ready rules; no exhaustive item effect test."
+          "scope": "Input routing, optional hip draw, release velocity and cancellation on tracking or equipment changes. Individual native item effects require gameplay."
         },
         "native": {
           "status": "retained_scoped",
@@ -2639,7 +2691,9 @@
         "src/native_idroid_interruption.lua",
         "src/native_idroid_interruption_script.hpp.in",
         "src/native_idroid_open.lua",
-        "src/native_idroid_open_script.hpp.in"
+        "src/native_idroid_open_script.hpp.in",
+        "src/native_idroid_stow.lua",
+        "src/native_idroid_stow_script.hpp.in"
       ],
       "automated_tests": [
         "contracts",
@@ -2779,6 +2833,8 @@
         "include/mgs5vr/native_actions.hpp",
         "tools/gameplay_bot/core.py",
         "tools/gameplay_bot/live.py",
+        "tools/gameplay_bot/input_evidence.py",
+        "tools/gameplay_bot/semantic_action.py",
         "tools/gameplay_bot/supervisor.py",
         "tools/gameplay_bot/menu_coverage.py",
         "tools/gameplay_bot/catalogs/vr-menu-paths.json"
@@ -3551,8 +3607,12 @@
         "include/mgs5vr/cabin_rat_realization.hpp",
         "src/native_cabin.lua"
       ],
-      "automated_tests": ["contracts"],
-      "test_sources": ["tests/core_tests.cpp"],
+      "automated_tests": [
+        "contracts"
+      ],
+      "test_sources": [
+        "tests/core_tests.cpp"
+      ],
       "auxiliary_tests": [],
       "native_fixtures": [],
       "evidence_sources": [
@@ -3975,24 +4035,49 @@
         "src/gz_rig.cpp",
         "include/mgs5vr/gz_rig.hpp",
         "src/gz_recon.cpp",
-        "include/mgs5vr/gz_recon.hpp"
+        "include/mgs5vr/gz_recon.hpp",
+        "src/capture_hook.cpp",
+        "include/mgs5vr/capture_hook.hpp",
+        "src/swapchain_dispatch.cpp",
+        "include/mgs5vr/swapchain_dispatch.hpp",
+        "src/render_size.cpp",
+        "src/ui_renderer.cpp",
+        "src/xr_runtime.cpp",
+        "tools/launch-headset.ps1",
+        "tools/launcher-display.ps1",
+        "tools/launcher-3d.cs",
+        "tools/launcher-ui/launcher.js",
+        "tools/workspace.py",
+        "tools/install.ps1"
       ],
       "automated_tests": [
         "contracts",
         "camera_observer_passthrough",
-        "system_dinput_forwarding"
+        "system_dinput_forwarding",
+        "ground_zeroes_render_window",
+        "headset_launcher",
+        "launcher_display_settings",
+        "installer_safety",
+        "workspace_transactions"
       ],
       "test_sources": [
         "tests/core_tests.cpp",
         "tests/camera_observer_tests.cpp",
         "tests/optic_renderer_checks.cpp",
-        "tests/proxy_tests.cpp"
+        "tests/proxy_tests.cpp",
+        "tests/render_size_tests.cpp",
+        "tests/headset_launcher_tests.ps1",
+        "tests/launcher_display_tests.ps1",
+        "tests/installer_tests.ps1",
+        "tests/workspace_tests.py"
       ],
       "auxiliary_tests": [],
       "native_fixtures": [],
       "evidence_sources": [
         "docs/DUAL_GAME_SIM_COVERAGE.md",
-        "docs/VR_FEATURE_CHECKLIST.md"
+        "docs/VR_FEATURE_CHECKLIST.md",
+        "docs/FREE_PLAY_ACCEPTANCE.json",
+        "docs/RELEASE_PLAN.md"
       ],
       "community_reports": [
         "R52"
@@ -4000,7 +4085,7 @@
       "coverage": {
         "automated": {
           "status": "partial",
-          "scope": "Separate TPP/GZ native object layouts and unknown GZ UI refusal are checked; shared renderer/proxy fixtures are not GZ gameplay acceptance."
+          "scope": "Separate native layouts and unknown UI refusal, fixed native canvas, headset game identity, setup, isolation from TPP assets and checked update transactions."
         },
         "native": {
           "status": "retained_scoped",
@@ -4016,8 +4101,8 @@
         }
       },
       "release_gate": {
-        "status": "experimental",
-        "reason": "Independent first-person rig, native aim, left-hand iDroid, forearm HUD, physical recon and owned-asset setup are connected with scoped simulator observations. Remaining native material/settings effects, wider gameplay and physical acceptance are incomplete."
+        "status": "pending",
+        "reason": "Required for dual-game 1.0. Independent adapters exist. GZ progression, remaining settings and materials, continuous stereo and physical acceptance are pending."
       },
       "missing_checks": [
         "Broader moving-shot/contact, material effects, vehicle/equipment and physical-headset coverage for the connected GZ adapters.",
@@ -4610,6 +4695,8 @@
         "tools/workspace.py",
         "tools/gameplay_bot/core.py",
         "tools/gameplay_bot/live.py",
+        "tools/gameplay_bot/input_evidence.py",
+        "tools/gameplay_bot/semantic_action.py",
         "tools/gameplay_bot/supervisor.py",
         "tools/gameplay_bot/campaign.py",
         "tools/gameplay_bot/navigation.py",
@@ -5002,7 +5089,8 @@
     "body_gear_contact",
     "cabin_studio_storage_recovery",
     "native_cabin_importer",
-    "native_cabin_installer"
+    "native_cabin_installer",
+    "xr_body_tracking_contract"
   ],
   "source_inventory_rule": "Every current file under src/ and include/ must have at least one feature source_paths reference. Public source additions/deletions require explicit catalog review.",
   "current_user_reports": [

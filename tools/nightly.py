@@ -119,7 +119,7 @@ def checked_tree(tree, install_manifest):
         raise ValueError("Installation manifest and package contents differ")
     required = {"dinput8.dll", "MGS5VR-Launcher.exe", "MGS5VR-FieldKit.exe", "mgs5vr_import.exe",
                 "mgs5vr_controls.exe", "mgs5vr_probe.exe", "Install.cmd", "Launch-Headset.cmd",
-                "tools/setup.ps1", "tools/install.ps1", "LICENSE", "licenses/OpenXR.txt",
+                "tools/setup.ps1", "tools/install.ps1", "profiles/gz-1.0.0.5.json", "LICENSE", "licenses/OpenXR.txt",
                 "licenses/MinHook.txt", "licenses/WebView2-LICENSE.txt",
                 "launcher-ui/vendor/three-r180/LICENSE", "launcher-ui/assets/LICENSE-webxr-input-profiles.md"}
     if not required <= files.keys():

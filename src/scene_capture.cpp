@@ -231,7 +231,7 @@ bool publishSceneEyes(IDXGISwapChain* swap,ID3D11DeviceContext* context,TextureM
         }
     }
     if(!packet||packet->swap.Get()!=swap||packet->eyes[0].sourceSequence<=published
-        ||!readyEyePair(packet->eyes,packet->eyes[0].activation,steadyMilliseconds()))return false;
+        ||!transferableEyePair(packet->eyes,steadyMilliseconds()))return false;
     if(!destination.publishStereo({packet->textures[0].Get(),packet->textures[1].Get()},context,packet->eyes))return false;
     published=packet->eyes[0].sourceSequence;
     if(published%120==1)log("Native stereo source="+std::to_string(published)+" executed command pairs="+std::to_string(executed.load()));

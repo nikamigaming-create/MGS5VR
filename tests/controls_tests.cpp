@@ -491,6 +491,50 @@ int main(int argc,char** argv){
         expect(f.active("horse.interact"),"ordinary mounted interaction survives binocular equip support");
     }
     {
+        Fixture f;
+        IdroidMenuPress press;
+        auto sample=[&](bool open){return press.update(f.active("system.idroid"),false,open);};
+        f.input.buttons[4]=1;f.tick();
+        expect(!sample(true).sendStart,"holding Menu waits for the configured tap");
+        f.input={};f.tick(300);
+        const auto stow=sample(true);
+        expect(stow.began&&stow.sendStart,"ordinary ACC stow reaches the seated player");
+        f.tick(22);
+        const auto held=sample(true);
+        expect(!held.began&&held.sendStart,"START stays available until the seated player consumes it");
+        f.tick(23);
+        expect(f.active("system.idroid")&&!sample(false).sendStart,
+            "stow at 45 ms consumes the remainder of the 100 ms Menu pulse");
+        f.tick(23);
+        expect(!sample(false).sendStart&&!sample(true).sendStart,
+            "a delayed camera/menu update cannot reissue the original START");
+        f.tick(33);
+        expect(!f.active("system.idroid")&&!sample(false).sendStart,"neutral clears the previous press");
+        f.input.buttons[4]=1;f.tick();f.input={};f.tick(120);
+        const auto reopen=sample(false);
+        expect(reopen.began&&reopen.sendStart&&!sample(true).sendStart,
+            "the next deliberate tap can reopen immediately and cannot stow the new terminal");
+        press.update(false,false,true);
+        expect(!press.update(true,true,true).sendStart&&!press.update(true,false,true).sendStart,
+            "closing Help cannot leak its consumed press into native START");
+        press.update(false,false,std::nullopt);
+        const auto field=press.update(true,true,std::nullopt);
+        expect(field.began&&!field.sendStart&&!press.update(true,false,std::nullopt).sendStart,
+            "UI-only and borrowed handsets consume the entire tap");
+        press.update(false,false,std::nullopt);
+        expect(press.update(true,false,std::nullopt).sendStart&&press.update(true,false,std::nullopt).sendStart,
+            "native controls outside the cabin retain their full pulse");
+        expect(!press.update(true,false,false).sendStart,"a pulse cannot follow a change of cabin ownership");
+        press.update(false,false,true);
+        press.update(true,false,true);
+        press.observeCabinStart(false);
+        expect(press.update(true,false,true).sendStart,"readiness can arrive after the start of a cabin press");
+        press.observeCabinStart(true);
+        press.observeCabinStart(false);
+        expect(!press.update(true,false,true).sendStart,
+            "a readiness gap after START cannot produce another press while the same terminal is open");
+    }
+    {
         IdroidBackRecovery recovery;
         expect(!recovery.update(true,true,true,100)&&!recovery.update(true,true,true,1000),
             "held Back at menu entry cannot dismiss a newly opened iDroid");
@@ -566,6 +610,45 @@ int main(int argc,char** argv){
             "visible cabin title menu accepts the existing VR menu bindings without a cassette");
         expect(cabinTitleGamepad(menuInput,true,true,true)==menuInput,
             "a cassette pulse cannot replace input while the visible native menu owns controls");
+    }
+    {
+        ControlBindings bindings;
+        ControlAxisOwnership axes;
+        PhysicalControls physical;
+        uint64_t clock=100;
+        const auto tick=[&](bool rack){
+            const auto routed=axes.update(physical,static_cast<uint32_t>(rack));
+            bindings.update(routed,ControlContext::menus,clock+=11,rack);
+            return nativeMenuGamepad(bindings,routed,NativeMenuInput::menu);
+        };
+        tick(false);
+        physical.leftStick={0,.85f};physical.rightStick={.9f,0};
+        expect(tick(false).leftY>0,"visible title panel receives ordinary navigation");
+        expect(tick(true)==GamepadSample{},"entering the physical rack requires both sticks to center");
+        physical={};tick(true);
+        physical.leftStick={0,-.8f};physical.rightStick={-.9f,0};
+        physical.buttons[4]=1;tick(true);
+        physical.buttons[4]=0;tick(true);
+        expect(bindings.active("system.idroid"),"a bare Menu tap can still restore the native panel from the rack");
+        expect(tick(false)==GamepadSample{},"a held walking stick cannot scroll the restored panel");
+        physical={};tick(true);
+        physical.buttons[0]=physical.buttons[1]=physical.buttons[7]=1;
+        physical.buttons[10]=.3f;
+        expect(tick(true)==GamepadSample{},"rack input cannot arm a hidden panel button or analog trigger");
+        expect(tick(false)==GamepadSample{}&&tick(false)==GamepadSample{},
+            "loss of rack focus with buttons held cannot confirm, cancel, change tabs or zoom");
+        physical={};tick(false);
+        physical.buttons[0]=1;
+        expect(tick(false).buttons==0x1000,"a fresh A confirms after the rack handoff");
+        physical={};tick(false);physical.buttons[1]=1;
+        expect(tick(false).buttons==0x2000,"a fresh B cancels after the rack handoff");
+        physical={};tick(false);
+        std::istringstream custom("[menus]\nconfirm=press(a)\n");
+        expect(bindings.load(custom).empty(),"remapped title confirmation is valid");
+        tick(false);physical.buttons[0]=1;
+        expect(tick(false).buttons==0x1000,"mapped confirm starts a native pulse");
+        physical={};tick(true);
+        expect(tick(false)==GamepadSample{},"a fast rack round trip discards the previous panel's pulse");
     }
     {
         ControlBindings bindings;PhysicalControls input;
@@ -835,6 +918,15 @@ int main(int argc,char** argv){
         expect(!live.apply(controls,physical,&preserve)&&!preserve,"visual edits still wait for grip release");
         physical={};
         expect(live.apply(controls,physical,&preserve)&&preserve,"marker resize preserves the equipped optic and presentation owner");
+        std::istringstream wristEdit("[settings]\nmanual_reload=2\n");
+        expect(live.stage(wristEdit,"settings.manual_reload").empty()&&live.apply(controls,physical,&preserve)
+            &&preserve&&controls.setting("settings.manual_reload")==2,"one wrist tap keeps the panel open");
+        std::istringstream externalEdit("[settings]\nmanual_reload=1\n");
+        expect(live.stage(externalEdit).empty()&&live.apply(controls,physical,&preserve)&&!preserve,
+            "a subsequent file edit does not inherit the wrist exemption");
+        std::istringstream concurrentEdit("[settings]\nmanual_reload=0\nbody_draw=0\n");
+        expect(live.stage(concurrentEdit,"settings.manual_reload").empty()&&live.apply(controls,physical,&preserve)
+            &&!preserve,"an unrelated setting still resets the presentation");
         std::istringstream mixedEdit("[settings]\nenemy_marker_scale_percent=60\nturn_mode=snap\n");
         expect(live.stage(mixedEdit).empty()&&live.apply(controls,physical,&preserve)&&!preserve,"mixed routing and visual edits retain the normal reset");
         std::istringstream resetEdit("[settings]\nturn_mode=native_smooth\n");
@@ -943,6 +1035,32 @@ int main(int argc,char** argv){
                 &&!f.controls.active("commands.open")&&!f.controls.active("system.pause"),
                 "native button mode has exclusive ownership instead of duplicate VR actions");
         }
+    }
+    {
+        NativeFixture f;f.normalContext=ControlContext::menus;f.neutral();
+        const auto sample=[&](uint64_t elapsed=11){
+            const bool rack=!f.native.exclusive();
+            f.controls.update(f.input,f.native.selected()?ControlContext::nativeButtons:ControlContext::menus,
+                f.time+=elapsed,rack);
+            f.output=f.native.update(f.controls,f.input);
+            if(f.output.changed)f.controls.suspend();
+            return cabinTitleGamepad(f.output.gamepad,true,true,f.output.exclusive);
+        };
+        f.input.buttons[4]=f.input.buttons[0]=1;
+        sample();
+        expect(sample(550)==GamepadSample{}&&f.native.exclusive(),
+            "entering Native Buttons from the rack suppresses an overlapping cassette pulse");
+        f.input={};f.input.buttons[7]=1;
+        expect(sample()==GamepadSample{},"native title controls wait for a held grip to release");
+        f.input={};sample();sample();
+        f.input.leftStick={.5f,0};f.input.buttons[7]=1;
+        const auto pad=sample();
+        expect(pad.leftX==16383&&pad.buttons==0x0100,
+            "Native Buttons retains its own grip and stick on the title panel");
+        f.input={};sample();
+        f.input.buttons[4]=f.input.buttons[0]=1;sample();sample(550);
+        expect(!f.native.selected()&&f.native.exclusive()&&sample()==GamepadSample{},
+            "returning to the rack requires neutral input before the next physical interaction");
     }
     {
         NativeFixture f;f.enter();
@@ -1145,16 +1263,83 @@ int main(int argc,char** argv){
                 if((preview.bgra[y*1440+x]&0x00ffffffu)>0x00b0b0b0u)++lightPixels;
             expect(lightPixels>500,"every category has visible title pixels");
         }
-        if(argc==3&&std::string_view(argv[1])=="--selector-image"){
+        const auto kit=makeWristKitImage({KitPage::settings,KitKey::reload,{true,1,true,true}});
+        expect(kit.width==kitWidth&&kit.height==kitHeight&&kit.bgra.size()==kitWidth*kitHeight,"complete wrist switch surface");
+        if(argc==3&&(std::string_view(argv[1])=="--selector-image"||std::string_view(argv[1])=="--kit-image")){
+            const auto& output=std::string_view(argv[1])=="--kit-image"?kit:preview;
             BITMAPFILEHEADER file{};file.bfType=0x4d42;file.bfOffBits=sizeof(file)+sizeof(BITMAPINFOHEADER);
-            file.bfSize=file.bfOffBits+static_cast<DWORD>(preview.bgra.size()*4);
-            BITMAPINFOHEADER info{};info.biSize=sizeof(info);info.biWidth=static_cast<LONG>(preview.width);
-            info.biHeight=-static_cast<LONG>(preview.height);info.biPlanes=1;info.biBitCount=32;
+            file.bfSize=file.bfOffBits+static_cast<DWORD>(output.bgra.size()*4);
+            BITMAPINFOHEADER info{};info.biSize=sizeof(info);info.biWidth=static_cast<LONG>(output.width);
+            info.biHeight=-static_cast<LONG>(output.height);info.biPlanes=1;info.biBitCount=32;
             std::ofstream out(argv[2],std::ios::binary);out.write(reinterpret_cast<const char*>(&file),sizeof(file));
             out.write(reinterpret_cast<const char*>(&info),sizeof(info));
-            out.write(reinterpret_cast<const char*>(preview.bgra.data()),static_cast<std::streamsize>(preview.bgra.size()*4));
+            out.write(reinterpret_cast<const char*>(output.bgra.data()),static_cast<std::streamsize>(output.bgra.size()*4));
             expect(bool(out),"selector image written");
         }
+    }
+    {
+        WristKit kit;
+        KitInput input{true,11,1,1000,{{},{-.04f,-.21f,-.47f}},{},
+            {Pose{{},{-.032f,0,0}},Pose{{},{.032f,0,0}}},{},{true,1,true,true}};
+        const auto rolled=kitPanel(KitPage::tab,{{.079f,-.51f,-.131f,-.846f},{-.059f,-.145f,-.361f}},{});
+        expect(rolled.pose.position.y-.5f*rolled.heightMeters>-.06f&&rolled.pose.orientation.w>.999f,
+            "rolled forearm tab above the status strip faces both eyes");
+        auto touch=[&](KitKey key,float z){
+            const auto panel=kitPanel(key==KitKey::open?KitPage::tab:KitPage::settings,input.wrist,input.head);
+            const auto bounds=kitButton(key);
+            const float x=((bounds.left+bounds.right)*.5f/panel.pixelWidth-.5f)*panel.widthMeters;
+            const float y=(.5f-(bounds.top+bounds.bottom)*.5f/panel.pixelHeight)*panel.heightMeters;
+            input.tip=compose(panel.pose,Pose{{},{x,y,z}}).position;
+            input.time+=20;
+            return kit.update(input);
+        };
+        const auto tap=[&](KitKey key){
+            touch(key,.06f);touch(key,.025f);
+            return touch(key,.004f);
+        };
+        for(int i=0;i<14;++i)expect(!touch(KitKey::open,0).pulse,"must first withdraw from the glass");
+        expect(tap(KitKey::open).frame.page==KitPage::settings,"tap the left forearm tab");
+        expect(touch(KitKey::reload,.03f).pointing>.99f&&touch(KitKey::reload,.20f).pointing==0,
+            "other fingers fold near the screen and relax outside");
+        for(int i=0;i<20;++i)expect(!touch(KitKey::reload,0).pulse,"no carry-through across surfaces");
+        touch(KitKey::reload,.065f);touch(KitKey::reload,.019f);
+        kit.interruptTouch();
+        const auto joined=touch(KitKey::reload,.004f);
+        expect(joined.frame.page==KitPage::settings&&!joined.pulse&&joined.change==KitKey::none,
+            "short pose gap preserves the existing page without completing a partial press");
+        touch(KitKey::reload,.065f);touch(KitKey::reload,.024f);
+        const auto skipped=kit.betweenSamples(input.time+10,input.settings,false);
+        expect(!skipped.pulse&&skipped.change==KitKey::none&&skipped.frame.page==KitPage::settings
+            &&skipped.pointing>.99f,"a poll between skins can retain the menu but cannot press it");
+        const auto finish=touch(KitKey::reload,.004f);
+        expect(finish.change==KitKey::reload&&finish.pulse,"fresh index contact after a single missed skin");
+        touch(KitKey::reload,.065f);touch(KitKey::reload,.024f);
+        expect(kit.betweenSamples(input.time+56,input.settings,false).frame.page==KitPage::hidden,
+            "a stale hand cannot hold the menu open");
+        input.time+=56;
+        expect(touch(KitKey::reload,.004f).change==KitKey::none,"an expired crossing needs a new approach");
+        auto testTap=[&](KitKey key,int next){
+            const auto result=tap(key);
+            expect(result.pulse&&result.change==key&&result.value==next,"one setting at the requested switch");
+            for(int i=0;i<8;++i)expect(touch(key,.004f).change==KitKey::none,"holding a finger never repeats a setting");
+        };
+        testTap(KitKey::chamber,2);input.settings.reload=2;
+        testTap(KitKey::holsters,0);input.settings.holsters=false;
+        testTap(KitKey::reload,0);input.settings.reload=0;
+        expect(!tap(KitKey::chamber).pulse,"no chamber selection in button mode");
+        testTap(KitKey::throwing,0);input.settings.throwing=false;
+        testTap(KitKey::reload,2);input.settings.reload=2;
+        testTap(KitKey::chamber,1);input.settings.reload=1;
+        testTap(KitKey::holsters,1);
+        input.pending=true;expect(!tap(KitKey::throwing).pulse,"cannot race a pending edit");
+        input.pending=false;kit.saveFailed(input.time);
+        expect(touch(KitKey::close,.06f).frame.saveFailed,"surface a declined setting save");
+        expect(tap(KitKey::close).frame.page==KitPage::tab,"physical close returns to compact status");
+        tap(KitKey::open);touch(KitKey::holsters,.051f);
+        ++input.epoch;
+        expect(touch(KitKey::holsters,.004f).frame.page==KitPage::hidden,"rebase cancels the pending tap");
+        input.wrist.position.y=-.64f;
+        for(int i=0;i<10;++i)expect(touch(KitKey::open,.055f).frame.page==KitPage::hidden,"lowering the arm stows the kit");
     }
     {
         bool selected=updateBinocularSelection(false,true,false,true);

@@ -5,7 +5,7 @@ Comments and strings are excluded. Engine addresses, signatures and layout
 contracts remain visible, with their source locations and source-file hashes.
 """
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 import hashlib
 import json
 from pathlib import Path
@@ -18,11 +18,9 @@ CPP_SKIP = r'R"(?P<raw_delimiter>[^ ()\\\t\r\n]{0,16})\([\s\S]*?\)(?P=raw_delimi
 LUA_SKIP = r'--\[(?P<comment_eq>=*)\[[\s\S]*?\](?P=comment_eq)\]|--[^\n]*|\[(?P<string_eq>=*)\[[\s\S]*?\](?P=string_eq)\]|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\''
 ASM_SKIP = r';[^\n]*|"(?:""|[^"])*"|\'(?:\'\'|[^\'])*\''
 ASM_NUMBER = r'(?<![\w.])(?:[0-9][0-9a-fA-F]*[hH]|[01]+[bB]|[0-7]+[oOqQ]|[0-9]+[dDtT]?)(?!\w)'
-DEFINITION = re.compile(r'\{"(settings\.[\w]+)",\s*([\d.+-]+),\s*([\d.+-]+),\s*([\d.+-]+)\}')
-
-
-def digest(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+DECIMAL = r'([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)[fF]?'
+DEFINITION = re.compile(r'\{\s*"(settings\.\w+)"\s*,\s*' + r'\s*,\s*'.join([DECIMAL] * 3) + r'\s*\}')
+SETTING_REFERENCE = re.compile(r'"(settings\.\w+)"')
 
 
 def literals(source, lua=False, assembly=False):
@@ -47,34 +45,37 @@ def literals(source, lua=False, assembly=False):
 
 def build(root=ROOT, controls=None, checker=None):
     files, rows = [], []
+    references = defaultdict(list)
+    definitions = None
     for folder in ('src', 'include'):
         for path in sorted((root / folder).rglob('*')):
             if path.suffix not in ('.cpp', '.hpp', '.h', '.lua', '.asm'):
                 continue
             relative = path.relative_to(root).as_posix()
-            files.append({'path': relative, 'sha256': digest(path), 'scan': 'lexical'})
-            for item in literals(path.read_text(encoding='utf-8-sig'), path.suffix == '.lua', path.suffix == '.asm'):
+            raw = path.read_bytes()
+            source = raw.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
+            files.append({'path': relative, 'sha256': hashlib.sha256(raw).hexdigest(), 'scan': 'lexical'})
+            if relative == 'src/controls.cpp':
+                definitions = source
+            for line_number, line in enumerate(source.splitlines(), 1):
+                for name in set(SETTING_REFERENCE.findall(line)):
+                    references[name].append({'file': relative, 'line': line_number, 'context': line.strip()})
+            for item in literals(source, path.suffix == '.lua', path.suffix == '.asm'):
                 rows.append({'id': f"{relative}:{item['line']}:{item['column']}", 'file': relative, **item})
-    definitions = (root / 'src/controls.cpp').read_text(encoding='utf-8-sig')
+    if definitions is None:
+        raise FileNotFoundError(root / 'src/controls.cpp')
     settings = []
     current = {}
     if controls and checker:
         current = {r['name']: r['value'] for r in json.loads(subprocess.check_output(
             [str(checker), '--settings-json', str(controls)], text=True))}
-    runtime_texts = {p['path']: (root / p['path']).read_text(encoding='utf-8-sig')
-                     for p in files if p['scan'] == 'lexical'}
     for name, default, minimum, maximum in DEFINITION.findall(definitions):
         unit = next((unit for suffix, unit in [('_cm', 'cm'), ('_degrees', 'degrees'),
                     ('_ms', 'ms'), ('_percent', '%')] if name.endswith(suffix)),
                     'toggle' if float(maximum) == 1 else 'mode')
-        references = []
-        for file, source in runtime_texts.items():
-            for line_number, line in enumerate(source.splitlines(), 1):
-                if '"' + name + '"' in line:
-                    references.append({'file': file, 'line': line_number, 'context': line.strip()})
         settings.append({'name': name, 'default': float(default), 'minimum': float(minimum),
                          'maximum': float(maximum), 'unit': unit, 'effective_value': current.get(name),
-                         'references': references, 'review': 'runtime_effect_not_certified'})
+                         'references': references[name], 'review': 'runtime_effect_not_certified'})
     return {'schema': 1, 'scope': ['src', 'include'], 'source_files': files,
             'counts': dict(Counter(r['category'] for r in rows)), 'literal_count': len(rows),
             'settings': settings, 'literals': rows, 'complete_review': False,
@@ -93,7 +94,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--controls', type=Path)
-    parser.add_argument('--checker', type=Path, default=ROOT / 'build/Release/mgs5vr_controls.exe')
+    parser.add_argument('--checker', type=Path, default=ROOT / 'build/dev/mgs5vr_controls.exe')
     args = parser.parse_args()
     report = build(controls=args.controls, checker=args.checker)
     args.output.parent.mkdir(parents=True, exist_ok=True)

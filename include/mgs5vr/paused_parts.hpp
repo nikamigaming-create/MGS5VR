@@ -10,10 +10,11 @@ inline bool pausedArmPartMatches(uint64_t resource,std::span<const uint32_t> nam
     constexpr uint32_t forearm=0x31e2de16,wrist=0x3e2d77e5;
     const auto has=[&](uint32_t name){return std::find(names.begin(),names.end(),name)!=names.end();};
     if(has(forearm)&&has(wrist))return true;
-    // The owned prosthetic also has a separate rigid shell. It has only
-    // LFOREARM, so requiring LHAND leaves it at its pre-Help pose while the
-    // articulated hand moves. Admit this observed resource/rig exactly.
-    return resource==0x84a051ef13b1e379ull&&names.size()==1&&names[0]==forearm&&parents[0]==-1;
+    // Both observed rigid shells have just LFOREARM. Requiring LHAND
+    // leaves the shell at its pre-Help pose while the articulated hand moves.
+    // The caller also verifies the player's arm group and matching body root.
+    const bool knownShell=resource==0x84a051ef13b1e379ull||resource==0x84a05cae227380b1ull;
+    return knownShell&&names.size()==1&&names[0]==forearm&&parents[0]==-1;
 }
 // Native modular arm models share named joints with the body and add their
 // own mechanical joints. Re-publish shared joints and retain the frozen local

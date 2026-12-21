@@ -1,12 +1,38 @@
 #pragma once
 #include "core.hpp"
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <optional>
 
 namespace mgs5vr {
 struct GzMenuState { bool idroid{},pause{}; };
+
+// The verified GZ player publishes one 32-byte record per bone. Read the
+// hierarchy and local translations together before solving either hand.
+inline constexpr size_t gzRigBoneCount=138;
+struct GzBoneRecord {
+    int32_t parent{};
+    std::array<std::byte,12> reserved{};
+    Vec3 translation{};
+    std::array<std::byte,4> padding{};
+};
+static_assert(sizeof(GzBoneRecord)==32&&offsetof(GzBoneRecord,translation)==16);
+struct GzHierarchy {
+    std::array<GzBoneRecord,gzRigBoneCount> records{};
+    std::array<int32_t,gzRigBoneCount> parents{};
+    template<class Read>
+    bool load(uintptr_t address,Read&& read){
+        if(!address||!read(address,records.data(),sizeof(records)))return false;
+        for(size_t i=0;i<records.size();++i){
+            const auto parent=records[i].parent;
+            if(parent<-1||parent>=static_cast<int32_t>(i))return false;
+            parents[i]=parent;
+        }
+        return true;
+    }
+};
 // GZ IsDuringBasicAction (0x67c1e0) reads component 0x23's native
 // suspension bit. Other actions retain native camera/input handling.
 template<class Read>

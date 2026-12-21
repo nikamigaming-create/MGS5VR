@@ -7,6 +7,7 @@
 #include <sstream>
 #include <mutex>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace mgs5vr {
 namespace {
@@ -21,6 +22,13 @@ std::string trim(std::string text){
 }
 std::string lower(std::string text){for(auto& c:text)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));return text;}
 bool commandContinuation(std::string_view name){return name=="gameplay.ready_weapon"||name=="gameplay.fire_or_cqc";}
+template<class Definition>
+auto indexDefinitions(const std::vector<Definition>& definitions){
+    std::unordered_map<std::string_view,size_t> index;
+    index.reserve(definitions.size());
+    for(size_t i=0;i<definitions.size();++i)index.emplace(definitions[i].name,i);
+    return index;
+}
 constexpr std::array<std::string_view,29> names{"a","b","x","y","menu","left_stick_click","right_stick_click",
     "left_grip","right_grip","left_trigger","right_trigger","left_stick_up","left_stick_down","left_stick_left","left_stick_right",
     "right_stick_up","right_stick_down","right_stick_left","right_stick_right","left_thumbrest","right_thumbrest",
@@ -214,6 +222,14 @@ std::vector<ControlBindings::Binding> ControlBindings::parse(std::string text){
 const std::vector<SettingDefinition>& settingDefinitions(){
     static const std::vector<SettingDefinition> definitions{
         {"settings.snap_turn_degrees",30,5,90},{"settings.motion_melee",1,0,1},{"settings.animal_touch",1,0,1},
+        {"settings.hand_throw",0,0,1},
+        {"settings.body_draw",1,0,1},{"settings.teach_draw_position",0,0,4},
+        {"settings.manual_reload",0,0,2},{"settings.ammo_pouch_x_cm",-18,-52,38},
+        {"settings.ammo_pouch_y_cm",-45,-72,-24},{"settings.ammo_pouch_z_cm",-40,-47,-11},
+        {"settings.draw_hip_x_cm",-24,-120,120},{"settings.draw_hip_y_cm",-51,-120,120},{"settings.draw_hip_z_cm",-2,-120,120},
+        {"settings.draw_back_x_cm",19,-120,120},{"settings.draw_back_y_cm",-12,-120,120},{"settings.draw_back_z_cm",12,-120,120},
+        {"settings.draw_sidearm_x_cm",30,-120,120},{"settings.draw_sidearm_y_cm",-39,-120,120},{"settings.draw_sidearm_z_cm",-15,-120,120},
+        {"settings.draw_support_x_cm",23,-120,120},{"settings.draw_support_y_cm",-53,-120,120},{"settings.draw_support_z_cm",3,-120,120},
         {"settings.wrist_surface_lift_cm",2,0,10},{"settings.wrist_selector_height_cm",15,5,30},
         {"settings.weapon_hud_setback_cm",6,0,15},
         {"settings.wrist_text_scale",1.5f,.75f,2.f},
@@ -239,7 +255,7 @@ const std::vector<SettingDefinition>& settingDefinitions(){
         {"settings.binocular_roll_degrees",0,-180,180},{"settings.binocular_auto_mark",1,0,1},
         {"settings.binocular_max_eye_distance_cm",30,15,50},
         {"settings.binocular_actor_glow",1,0,1},{"settings.binocular_mark_dwell_ms",650,100,3000},
-        {"settings.player_height_offset_cm",0,-50,50},{"settings.full_body",1,0,1},{"settings.eyepatch",1,0,1},{"settings.seated_mode",0,0,1},{"settings.cinematic_free_move",1,0,1},
+        {"settings.player_height_offset_cm",0,-50,50},{"settings.full_body",1,0,2},{"settings.body_tracking",1,0,1},{"settings.eyepatch",1,0,1},{"settings.seated_mode",0,0,1},{"settings.cinematic_free_move",1,0,1},
         {"settings.rocket_arm_screen",1,0,1},{"settings.rocket_arm_screen_width_cm",20,10,35},
         {"settings.rocket_arm_socket",1,0,1},{"settings.rocket_arm_gyro",1,0,1},{"settings.rocket_arm_wrist_twist",1,0,1},
         {"settings.rocket_arm_sensitivity",2,.25f,4},
@@ -261,6 +277,31 @@ ControlBindings::ControlBindings(){
     axes_={{"axes.move",0},{"axes.equipment",1},{"axes.commands",1},{"axes.menu",0},{"axes.map",1},{"axes.vehicle_steering",0},{"axes.vehicle_pedals",0},
         {"axes.native_move",0},{"axes.native_look",1},{"axes.turn",1}};
     for(const auto& d:settingDefinitions())settings_.push_back({std::string(d.name),d.value,d.minimum,d.maximum});
+    indexChords();
+}
+void ControlBindings::indexChords(){
+    boundInputs_=0;
+    for(auto& entry:entries_)for(auto& binding:entry.bindings){
+        boundInputs_|=binding.mask;
+        binding.supersets.clear();
+        if(entry.modifier)continue;
+        // Compile overlapping bindings when the mapping changes. Per-frame
+        // gesture resolution only checks chords that can consume this input.
+        for(const auto& other:entries_){
+            auto contexts=entry.contexts&other.contexts;
+            if(commandContinuation(entry.name)||commandContinuation(other.name))contexts&=~commands;
+            if(other.modifier||!contexts)continue;
+            for(const auto& chord:other.bindings){
+                if(chord.mask!=binding.mask&&(chord.mask&binding.mask)==binding.mask)
+                    binding.supersets.push_back({chord.mask,contexts});
+            }
+        }
+    }
+}
+const ControlBindings::Entry* ControlBindings::findAction(std::string_view name) const{
+    static const auto indices=indexDefinitions(controlDefinitions());
+    const auto found=indices.find(name);
+    return found!=indices.end()&&found->second<entries_.size()?&entries_[found->second]:nullptr;
 }
 std::vector<std::string> ControlBindings::load(std::istream& input){
     ControlBindings candidate=*this;std::vector<std::string> errors;std::set<std::string> seen;
@@ -345,7 +386,7 @@ std::vector<std::string> ControlBindings::load(std::istream& input){
             else if(xb.milliseconds!=yb.milliseconds)errors.push_back("tap/hold times must match: "+x.name+" and "+y.name);
         }
     }
-    if(errors.empty()){*this=std::move(candidate);suspend();}
+    if(errors.empty()){candidate.indexChords();*this=std::move(candidate);suspend();}
     return errors;
 }
 void ControlBindings::suspend(){
@@ -364,9 +405,8 @@ void ControlBindings::requireRelease(uint32_t inputs,bool preserveWeapon){
     }
 }
 bool ControlBindings::heldModifier(std::string_view action,const PhysicalControls& input) const {
-    const auto entry=std::find_if(entries_.begin(),entries_.end(),
-        [&](const auto& value){return value.name==action&&value.modifier;});
-    if(entry==entries_.end())return false;
+    const auto* entry=findAction(action);
+    if(!entry||!entry->modifier)return false;
     auto directions=stickDirections_;
     const auto physical=synthesizeDirections(input,directions);
     for(const auto& binding:entry->bindings){
@@ -382,9 +422,8 @@ bool ControlBindings::bindingChordHeld(std::string_view action,const PhysicalCon
     return heldInputMask(action,input)!=0;
 }
 uint32_t ControlBindings::heldInputMask(std::string_view action,const PhysicalControls& input) const {
-    const auto entry=std::find_if(entries_.begin(),entries_.end(),
-        [&](const auto& value){return value.name==action;});
-    if(entry==entries_.end())return 0;
+    const auto* entry=findAction(action);
+    if(!entry)return 0;
     auto directions=stickDirections_;
     const auto physical=synthesizeDirections(input,directions);
     uint32_t result{};
@@ -396,8 +435,10 @@ uint32_t ControlBindings::heldInputMask(std::string_view action,const PhysicalCo
     }
     return result;
 }
-std::vector<std::string> LiveControls::stage(std::istream& input){
-    pending_.reset();
+std::vector<std::string> LiveControls::stage(std::istream& input,std::string_view wristSwitch){
+    cancel();
+    if(wristSwitch=="settings.hand_throw"||wristSwitch=="settings.manual_reload"||wristSwitch=="settings.body_draw")
+        wristSwitch_=wristSwitch;
     ControlBindings candidate;
     auto errors=candidate.load(input);
     if(errors.empty())pending_=std::move(candidate);
@@ -427,15 +468,18 @@ bool LiveControls::apply(ControlBindings& destination,const PhysicalControls& ph
             "settings.enemy_marker_scale_percent","settings.enemy_world_markers",
             "settings.binocular_actor_glow","settings.binocular_auto_mark",
             "settings.binocular_mark_dwell_ms","settings.hud_mode"};
+        // A single on-wrist toggle starts with both hands free. Leave the
+        // panel up after a tap. A file change or rebinding still gets the
+        // usual reset, including when another setting changed concurrently.
         for(const auto& setting:destination.settings_)
-            if(std::find(display.begin(),display.end(),setting.name)==display.end())
+            if(setting.name!=wristSwitch_&&std::find(display.begin(),display.end(),setting.name)==display.end())
                 preserve&=setting.value==pending_->setting(setting.name);
         *preservePresentation=preserve;
     }
-    destination=std::move(*pending_);pending_.reset();destination.suspend();
+    destination=std::move(*pending_);cancel();destination.suspend();
     return true;
 }
-void ControlBindings::update(PhysicalControls input,ControlContext context,uint64_t time){
+void ControlBindings::update(PhysicalControls input,ControlContext context,uint64_t time,bool titleRack){
     if(time<lastTime_)suspend();lastTime_=time;
     input=synthesizeDirections(input,stickDirections_);
     uint32_t down{};for(unsigned n=0;n<input.buttons.size();++n)if(input.buttons[n]>.5f)down|=1u<<n;
@@ -444,6 +488,14 @@ void ControlBindings::update(PhysicalControls input,ControlContext context,uint6
     const auto current=mask(context);
     for(auto& e:entries_){
         e.value=0;e.activeInputs=0;const bool enabled=(e.contexts&current)!=0;
+        // The rack and the native title panel share the menus context. Drop
+        // pending panel gestures and remember held inputs until released,
+        // including partial chords. System bindings still toggle the panel.
+        if(titleRack&&enabled&&e.contexts==menus){
+            e.handoffInputs=occupiedInputs;e.retainedInputs=0;
+            for(auto& state:e.states){state={};state.enabled=true;}
+            continue;
+        }
         e.handoffInputs&=occupiedInputs;
         e.retainedInputs=enabled?(e.retainedInputs&occupiedInputs):0;
         for(size_t n=0;n<e.bindings.size();++n){
@@ -456,11 +508,9 @@ void ControlBindings::update(PhysicalControls input,ControlContext context,uint6
             if(!enabled){state={};state.blocked=occupied;continue;}
             if(binding.mask&e.handoffInputs){state={};state.blocked=true;continue;}
             if(!state.enabled){state.enabled=true;if(occupied)state.blocked=true;}
-            bool superseded=false;
-            if(!e.modifier&&!(current==commands&&commandContinuation(e.name)))
-                for(const auto& other:entries_)if((other.contexts&current)&&!other.modifier
-                    &&!(current==commands&&commandContinuation(other.name)))for(const auto& chord:other.bindings)
-                if(chord.mask!=binding.mask&&(chord.mask&binding.mask)==binding.mask&&(down&chord.mask)==chord.mask)superseded=true;
+            const bool superseded=held&&down!=binding.mask&&std::ranges::any_of(binding.supersets,[&](const auto& chord){
+                return (chord.contexts&current)&&(down&chord.mask)==chord.mask;
+            });
             if(superseded){state.blocked=true;state.until=0;}
             if(state.blocked){if(!occupied){state.blocked=false;state.held=false;}continue;}
             if(held&&!state.held)state.since=time;
@@ -484,16 +534,16 @@ void ControlBindings::update(PhysicalControls input,ControlContext context,uint6
     }
 }
 float ControlBindings::value(std::string_view action) const{
-    const auto it=std::find_if(entries_.begin(),entries_.end(),[&](const auto& e){return e.name==action;});
-    return it==entries_.end()?0:it->value;
+    const auto* entry=findAction(action);
+    return entry?entry->value:0;
 }
 uint32_t ControlBindings::activeInputMask(std::string_view action) const{
-    const auto it=std::find_if(entries_.begin(),entries_.end(),[&](const auto& e){return e.name==action;});
-    return it==entries_.end()?0:it->activeInputs;
+    const auto* entry=findAction(action);
+    return entry?entry->activeInputs:0;
 }
 uint32_t ControlBindings::retainedInputMask(std::string_view action) const{
-    const auto it=std::find_if(entries_.begin(),entries_.end(),[&](const auto& e){return e.name==action;});
-    return it==entries_.end()?0:it->retainedInputs;
+    const auto* entry=findAction(action);
+    return entry?entry->retainedInputs:0;
 }
 uint32_t ControlBindings::axisInputMask(std::string_view name) const{
     const auto it=std::find_if(axes_.begin(),axes_.end(),[&](const auto& e){return e.name==name;});
@@ -503,14 +553,12 @@ bool ControlBindings::hasBindingInput(std::string_view input) const{
     const auto token=std::find(names.begin(),names.end(),input);
     if(token==names.end())return false;
     const auto bit=1u<<static_cast<unsigned>(token-names.begin());
-    return std::any_of(entries_.begin(),entries_.end(),[&](const auto& entry){
-        return std::any_of(entry.bindings.begin(),entry.bindings.end(),[&](const auto& binding){return binding.mask&bit;});
-    });
+    return (boundInputs_&bit)!=0;
 }
 bool ControlBindings::hasPhysicalIntent(const PhysicalControls& input) const{
     for(size_t n=0;n<11;++n)if(input.buttons[n]>.25f)return true;
     for(size_t n=19;n<names.size();++n)
-        if(input.buttons[n]>.25f&&hasBindingInput(names[n]))return true;
+        if(input.buttons[n]>.25f&&(boundInputs_&(1u<<n)))return true;
     for(const auto stick:{input.leftStick,input.rightStick})
         if(std::abs(stick[0])>.25f||std::abs(stick[1])>.25f)return true;
     return false;
@@ -523,8 +571,9 @@ std::array<float,2> ControlBindings::axis(std::string_view name,const PhysicalCo
     return result;
 }
 float ControlBindings::setting(std::string_view name) const{
-    const auto it=std::find_if(settings_.begin(),settings_.end(),[&](const auto& e){return e.name==name;});
-    return it==settings_.end()?0:it->value;
+    static const auto indices=indexDefinitions(settingDefinitions());
+    const auto found=indices.find(name);
+    return found!=indices.end()&&found->second<settings_.size()?settings_[found->second].value:0;
 }
 std::string ControlBindings::settingText(std::string_view name) const{
     const float value=setting(name);
@@ -535,8 +584,8 @@ std::string ControlBindings::settingText(std::string_view name) const{
 std::string ControlBindings::label(std::string_view action) const{
     if(const auto axis=std::find_if(axes_.begin(),axes_.end(),[&](const auto& a){return a.name==action;});axis!=axes_.end())
         return axis->source==0?"L STICK":axis->source==1?"R STICK":"UNBOUND";
-    const auto entry=std::find_if(entries_.begin(),entries_.end(),[&](const auto& e){return e.name==action;});
-    if(entry==entries_.end()||entry->bindings.empty())return "UNBOUND";
+    const auto* entry=findAction(action);
+    if(!entry||entry->bindings.empty())return "UNBOUND";
     constexpr std::array<std::string_view,29> labels{"A","B","X","Y","MENU","L CLICK","R CLICK","L GRIP","R GRIP","L TRIGGER","R TRIGGER",
         "L STICK UP","L STICK DOWN","L STICK LEFT","L STICK RIGHT","R STICK UP","R STICK DOWN","R STICK LEFT","R STICK RIGHT",
         "L THUMBREST","R THUMBREST","TOUCH A","TOUCH B","TOUCH X","TOUCH Y",
@@ -557,8 +606,8 @@ std::string ControlBindings::label(std::string_view action) const{
 std::string ControlBindings::bindingText(std::string_view action) const{
     if(const auto axis=std::find_if(axes_.begin(),axes_.end(),[&](const auto& a){return a.name==action;});axis!=axes_.end())
         return axis->source==0?"left_stick":axis->source==1?"right_stick":"disabled";
-    const auto entry=std::find_if(entries_.begin(),entries_.end(),[&](const auto& e){return e.name==action;});
-    if(entry==entries_.end()||entry->bindings.empty())return "disabled";
+    const auto* entry=findAction(action);
+    if(!entry||entry->bindings.empty())return "disabled";
     constexpr std::array<std::string_view,5> gestures{"level","press","release","tap","hold"};
     std::string result;
     for(const auto& binding:entry->bindings){

@@ -190,7 +190,7 @@ class CatalogTests(unittest.TestCase):
         feature["coverage"]["native"]["status"] = "blocked"
         feature["release_gate"] = {"status": "blocked", "reason": "Reproduced native transition failure"}
         self.data["summary"] = catalog.computed_summary(self.data)
-        with self.assertRaisesRegex(ValueError, "Release blocked by current native regressions"):
+        with self.assertRaisesRegex(ValueError, "Release blocked by unresolved feature gates"):
             catalog.require_release_ready(self.root, self.data)
 
     def test_explicit_known_issues_override_retains_full_blocked_coverage(self):
@@ -228,7 +228,7 @@ class CatalogTests(unittest.TestCase):
         (published / "BUILD.json").write_text('{"published": true}', encoding="utf-8")
         names = {"docs/RELEASE_2026-10-02.1.md", "dinput8.dll", "MGS5VR-Launcher.exe",
                  "MGS5VR-FieldKit.exe", "mgs5vr_import.exe", "mgs5vr_controls.exe", "mgs5vr_probe.exe",
-                 "Install.cmd", "Launch-Headset.cmd", "tools/setup.ps1", "tools/install.ps1", "LICENSE",
+                 "Install.cmd", "Launch-Headset.cmd", "tools/setup.ps1", "tools/install.ps1", "profiles/gz-1.0.0.5.json", "LICENSE",
                  "licenses/OpenXR.txt", "licenses/MinHook.txt", "licenses/WebView2-LICENSE.txt",
                  "launcher-ui/vendor/three-r180/LICENSE", "launcher-ui/assets/LICENSE-webxr-input-profiles.md",
                  "mgs5vr.ini", "mgs5vr-controls.ini"}

@@ -72,7 +72,7 @@ public:
     ControlBindings();
     // An invalid file is rejected as a whole; the previous bindings survive.
     std::vector<std::string> load(std::istream& input);
-    void update(PhysicalControls input,ControlContext context,uint64_t time);
+    void update(PhysicalControls input,ControlContext context,uint64_t time,bool titleRack=false);
     void suspend();
     // Discard gestures owned by a closing UI until their physical inputs are
     // released, even when the native menu/gameplay publication changes later.
@@ -109,7 +109,13 @@ public:
 private:
     friend class LiveControls;
     enum class Gesture { level,press,release,tap,hold };
-    struct Binding {uint32_t mask{};Gesture gesture{};uint64_t milliseconds{300};};
+    struct CompetingChord {uint32_t mask{},contexts{};};
+    struct Binding {
+        uint32_t mask{};
+        Gesture gesture{};
+        uint64_t milliseconds{300};
+        std::vector<CompetingChord> supersets;
+    };
     struct State {uint64_t since{},until{};bool held{},blocked{},enabled{};};
     struct Entry {std::string name;std::vector<Binding> bindings;std::vector<State> states;uint32_t contexts{};bool modifier{};float value{};uint32_t activeInputs{},retainedInputs{},handoffInputs{};};
     struct Setting {std::string name;float value{},minimum{},maximum{};};
@@ -117,6 +123,9 @@ private:
     std::vector<Entry> entries_;
     std::vector<Setting> settings_;
     std::vector<Axis> axes_;
+    uint32_t boundInputs_{};
+    void indexChords();
+    const Entry* findAction(std::string_view name) const;
     std::array<int,2> stickDirections_{};
     uint64_t lastTime_{};
     static std::vector<Binding> parse(std::string text);
@@ -127,11 +136,12 @@ private:
 // override therefore really restores the default instead of retaining it.
 class LiveControls {
 public:
-    std::vector<std::string> stage(std::istream& input);
+    std::vector<std::string> stage(std::istream& input,std::string_view wristSwitch={});
     bool apply(ControlBindings& destination,const PhysicalControls& physical,bool* preservePresentation=nullptr);
     bool pending() const {return pending_.has_value();}
-    void cancel(){pending_.reset();}
+    void cancel(){pending_.reset();wristSwitch_.clear();}
 private:
     std::optional<ControlBindings> pending_;
+    std::string wristSwitch_;
 };
 }

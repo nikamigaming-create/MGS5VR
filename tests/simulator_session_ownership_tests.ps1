@@ -236,6 +236,42 @@ Assert $interactiveRoomRefused 'resource cleanup never selects an interactive sy
 # Exercise the bounded startup retry without touching a process. A network
 # refusal must acquire a fresh plan; all other ownership refusals stay final.
 $ownershipModule=Get-Module simulator-session-ownership
+$priorApp=$env:SteamAppId
+$priorGame=$env:SteamGameId
+try {
+    $env:SteamAppId='111'
+    $env:SteamGameId='222'
+    & $ownershipModule {
+        $script:running=0
+        $script:launchFailure=$false
+        function script:Get-ItemPropertyValue { param($LiteralPath,$Name) return $script:running }
+        function script:Start-Process {
+            param($FilePath,$ArgumentList,$WindowStyle,$WorkingDirectory,[switch]$PassThru)
+            $script:launch=@{file=$FilePath;args=$ArgumentList;style=$WindowStyle;dir=$WorkingDirectory;app=$env:SteamAppId;game=$env:SteamGameId}
+            if($script:launchFailure){throw 'mock launch failure'}
+            if($PassThru){[pscustomobject]@{Id=127}}
+        }
+    }
+    $exe='C:\Games\GZ\MgsGroundZeroes.exe'
+    $direct=Start-MgsSimulatorGame 'steam.exe' $exe '311340'
+    $launch=& $ownershipModule { $script:launch }
+    Assert (!$direct -and $launch.file -eq 'steam.exe' -and ($launch.args -join ' ') -eq '-applaunch 311340') 'Normal GZ startup uses the existing Steam client'
+    & $ownershipModule { $script:running=1 }
+    $direct=Start-MgsSimulatorGame 'steam.exe' 'C:\Games\TPP\mgsvtpp.exe' '287700'
+    $launch=& $ownershipModule { $script:launch }
+    Assert (!$direct -and ($launch.args -join ' ') -eq '-applaunch 287700') 'A stale GZ launch cannot change TPP startup'
+    $direct=Start-MgsSimulatorGame 'steam.exe' $exe '311340'
+    $launch=& $ownershipModule { $script:launch }
+    Assert ($direct.Id -eq 127 -and $launch.file -eq $exe -and $launch.dir -eq 'C:\Games\GZ' -and !$launch.style) 'Stale GZ startup retains its exact preview process'
+    Assert ($launch.app -eq '311340' -and $launch.game -eq '311340' -and $env:SteamAppId -eq '111' -and $env:SteamGameId -eq '222') 'Only the direct GZ child inherits its Steam identity'
+    & $ownershipModule { $script:launchFailure=$true }
+    $failed=$false
+    try { Start-MgsSimulatorGame 'steam.exe' $exe '311340' } catch { $failed=$_.Exception.Message -eq 'mock launch failure' }
+    Assert ($failed -and $env:SteamAppId -eq '111' -and $env:SteamGameId -eq '222') 'A failed GZ launch restores both Steam variables'
+} finally {
+    $env:SteamAppId=$priorApp
+    $env:SteamGameId=$priorGame
+}
 & $ownershipModule {
     $script:stopAttempts=0
     function script:Stop-MgsOpaqueVrEnvironmentOnce {

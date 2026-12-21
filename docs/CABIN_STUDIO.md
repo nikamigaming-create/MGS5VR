@@ -1,39 +1,69 @@
 # Physical cabin workbench and camera
 
-The six title tapes rest on the owned helicopter's brown seat. Grip picks up a
-tape; release gives it gravity and contact with the measured seat, case, floor,
-walls and other tapes. Carry it to the existing cassette player beside iDroid,
-align it with the slot and release. A settled available tape requests its
-actual native title action once. Touch the player's EJECT area with Trigger to
-remove it. Continue uses the game's own title selection and loading handoff.
-The separate cutscene player mesh and former floating radio are not drawn.
+With `[opening] interactive_cabin=1` and the local cassette assets installed,
+tap the iDroid binding (Menu by default) at the native title to reach the
+workbench. Tap it again to return to the panel. In the ACC this binding still
+opens iDroid. A short pulse and amber corners identify a nearby loose prop.
 
-The tape labels are printed on both casing faces, with readable rear winding.
-The native player's embedded lid is not animated by this change. The mod owns
-tape physics; the source game's cutscene insertion animation has not been
-identified as a reusable native interaction.
+The workbench releases both hands and stops drawing as the sortie screen
+closes for deployment. This keeps the cassette labels and camera display
+out of the native fade. Continue responding to any native prompt as usual.
+
+Either hand can retrieve a loose cassette, camera, marker, note or print from
+across the cabin. Point at it with an empty hand, squeeze Grip until you feel
+the lock pulse, then quickly pull the hand back and keep Grip down through the
+catch. Release Grip during the pull to drop the prop. Items in the cassette
+carrier, film slot or pinned to the board are picked up by direct contact.
+Bring a caught cassette to the carrier and release it while aligned to seat
+it. The native menu handles the resulting action.
+
+For a native cabin rat, offer a low, upward-facing palm and wait for it to
+settle onto your hand. A fresh squeeze at close palm contact also completes
+the pickup. Lift with the palm up and lower to the floor to let the rat go.
+
+The six title tapes rest on the brown helicopter seat. Grip either face of a
+labelled tape, carry it to the player beside iDroid and slide it straight
+into the open carrier. The amber rails guide the last few centimetres.
+Release Grip when they turn green and the hand pulses. Keep the rack in
+focus through closing. Switching to the native panel cancels a pending selection.
+
+**Continue** and **Options** select the matching native choice once the lid
+closes. For **Download MGSV: GZ Save Data**, **Online**, **Delete Save Data**
+or **Quit**, press PLAY with an empty index finger or bring the hand to PLAY
+and squeeze Trigger. This opens the matching native row. Release the controls,
+then decide on the game's own panel. The deck never confirms those four actions.
+If focus is lost or the row is unavailable, eject and try again or use Menu.
+
+Touch EJECT with the index finger of an open, empty hand, then grip the
+presented tape. A nearby Trigger press also works when fingertip tracking is
+unavailable. A tape released away from the carrier can fall onto the seat,
+case or floor. The mod handles this motion and drives the player's cover.
 
 The instant camera rests on the case in the cabin and is available at the hip
 in the field. With an admitted on-foot body, the resting camera and its pickup
-target follow the native right hip in that body's render publication. Head
-turning or leaning does not move it to the chest. Unavailable-body contexts
-retain the reachable tracking-space fallback. Grip holds its side handle;
-Trigger takes a photograph using a
+target follow the native right hip in that body's render publication. On the
+leather jacket the camera appears on pickup to leave the pistol in view.
+Arms-only mode uses the right side of the fitted belt when available.
+Return the camera upright and release gently near its spot on the case.
+The feet settle beside the cassette player even when you aim a handle
+at the centre of the spot. Keep the printed photo clear of the door.
+Grab either side handle with Grip. The index finger rests over that side's
+shutter. Trigger takes a photograph using a
 separate native scene view from the camera's actual lens. The rear finder shows
 that view. It is not a desktop screenshot. Camera input is consumed while held
 so the shutter does not also fire Snake's weapon. The camera is mod-authored:
 no suitable native instant-camera model has been confirmed in the item catalog.
 
-The camera's rear buttons use small icons: left/right arrows for Back/Next,
-a printer for Print, a trash can for Delete, a camera for Live and pause bars
-for Freeze. Resume changes the pause bars to a play triangle. Button size and
-the existing hover highlight stay the same.
-Aim the empty hand at a button and press Trigger. Back/Next browse the shared
-saved-photo library; Print makes another independent paper copy of the selected
-image. Live returns to the lens finder. Delete asks on the camera before erasing
-the selected library entry; the buttons change to a check mark for Confirm and
-an X for Cancel until the choice is made. Press the check to erase it, or X to
-keep it. Paper disposal uses the same check/X icons.
+The square finder sits beside the status display. Move your free index finger
+in from a couple of centimetres above a raised button, or point at it and
+press Trigger. Lift clear between presses. The display names the targeted
+button. Dim buttons are unavailable.
+
+The arrows browse the shared gallery. The printer makes another paper copy.
+The camera icon returns to Live. Pause bars request Freeze and change to a
+play triangle for Resume. To delete a saved photo, use two separate Trigger
+presses, first on the trash can and then on the check mark. X cancels.
+Touch alone cannot delete a photo.
 Deleting a saved photo never removes, changes or annotates an existing print.
 Prints have their own object IDs, locations, captions and marker drawings.
 
@@ -46,21 +76,24 @@ closed to native menus; the launch/title cabin's authored backdrop stays live.
 Taking a photo normally leaves the field live. Capture uses the native lens
 scene; mod-added props and tracked hands are not baked into the photo.
 
-Photographs become grabbable prints in the cabin. The latest print is offered
-at the camera's front film slot and can be held; stowing it keeps it in the cabin collection
+Photographs become grabbable prints in the cabin. Wait for the print to feed
+out of the front slot and take it by the exposed edge with Grip. Stowing it keeps it in the cabin collection
 for the next visit. The same gallery is shared by the launch cabin, native ACC,
 Mother Base and ordinary field scenes, without a mission-number whitelist.
 Mounted vehicles, cutscenes, native menus and equipped binoculars own their
 existing controls; stow/close those before picking up the camera.
 
 Grip peels a sticky note from the stack. Aim an empty hand at a held note or
-print and press Trigger to open the spatial keyboard. Done, Back and Clear
-edit only that paper. Trash asks before disposal; Delete confirms, Cancel keeps
-it. Confirmed disposal removes that note or print permanently. Notes have no
-digital library, history or recycle bin; persistence records current objects.
-The physical marker draws while Trigger is held near the paper. Move a paper
-onto the native photo wall facing into the cabin and release to attach it;
-Grip pulls it off again.
+print and press Trigger to open the spatial keyboard. Tap individual keys
+with the free index finger or point and press Trigger. The display above
+the keys shows the end of the caption. Done, Back and Clear affect only
+that paper. Press Trigger on Trash, then press Trigger again on DELETE to
+discard the paper or choose KEEP to cancel. Confirmed disposal removes that
+note or print permanently. Notes have no digital library or recycle bin.
+Hold Trigger and touch the marker tip to the paper. A short pulse signals
+the start of a stroke. Move the sheet to the photo wall with its front facing
+into the cabin. Green corners preview its final position. Release Grip to pin
+it there. Grip pulls it off again.
 
 Captions use the Apache-2.0 Permanent Marker font from
 [Google Fonts](https://github.com/google/fonts/tree/main/apache/permanentmarker).

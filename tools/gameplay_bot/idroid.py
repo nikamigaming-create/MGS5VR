@@ -4,6 +4,7 @@ import time
 from contextlib import contextmanager
 
 from .core import BotFault
+from .combat import mul
 from .live import (ControlSampleUnavailable, authoritative_controls, channel,
                    fresh_control_observation, held_input_evidence, sampled_release_keys)
 
@@ -42,10 +43,11 @@ def menu_sample(state):
 
 
 def device_orientation(yaw=0.):
-    # Upright native connector. A normal controller grip now places the device
-    # and its projection; do not compensate with the old sideways palm twist.
+    # Face the real left-hand projection toward the viewer. Identity leaves
+    # the ACC screen edge-on. Turn the staged grip, never the native handset.
     angle = math.radians(yaw) / 2
-    return [0., math.sin(angle), 0., math.cos(angle)]
+    grip = [.5997454573, -.3260184535, .5887929104, .4328282143]
+    return mul([0., math.sin(angle), 0., math.cos(angle)], grip)
 
 
 def verify_palm_motion(observations):

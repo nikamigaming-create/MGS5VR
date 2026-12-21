@@ -25,7 +25,7 @@ controls. The checked October 27 build exposes 71 gameplay settings, including
 19 on/off settings, plus the Immersive VR presentation switch. Select an option,
 toggle it, select the check mark to save, then release the controls to apply it
 live. Eyepatch controls both the character's patch and the dark translucent
-first-person patch. Full body off retains hands and forearms on supported outfits.
+first-person patch. Full body 0 shows hands and forearms on supported outfits. Mode 1 requires measured upper-body tracking. Mode 2 also uses the headset, controllers and Snake’s animated on-foot posture to fit his spine, arms and legs. Both modes require a successful skin fit before displaying the body. Body tracking toggles Quest 3 high-fidelity inside-out upper-body tracking (chest, shoulders, elbows) on or off live and displays its current runtime status in the VR settings menu (`On (IOBT HIGH)` when active).
 The launcher exposes the same gameplay settings; search for a setting by name.
 
 Open **mgs5vr-controls.ini in your MGSV game folder** (beside `dinput8.dll`).
@@ -172,8 +172,8 @@ held while the right stick can browse equipment. Release Menu to equip/close.
 All bindings, triggers and stick assignments are editable. Plain bindings retain
 holds and combinations; normal VR mappings are inactive, so they do not duplicate
 these actions. Native B therefore retains the game's single-button pickup/carry
-hold. Game unlock/context rules still apply. This does not implement missing GZ
-first-person presentation or certify every gadget's native behavior.
+hold. Game unlock and context rules still apply. Each gadget needs its own
+gameplay check in Ground Zeroes.
 
 In native-button mode Menu + left grip means native Start, not VR recenter;
 switch back to VR controls before using the recenter chord.
@@ -193,6 +193,79 @@ reticle or destination-letter overlay in gameplay. Binocular waypoints and
 acquired-person distances appear inside the lens; native 3D glow routing still
 needs a separate review.
 
+## Field Kit on the left forearm
+
+In ordinary on-foot play in The Phantom Pain, lower your weapon, open both
+hands and turn your left forearm toward your eyes. Look at the **Field Kit**
+tab and touch it with your right index finger. Lift your finger clear of
+the glass between taps. Tap **×** or lower your arm to close it.
+
+**Body holsters**, **Reload** and **Hand throw** work independently.
+With manual reload enabled, **Cycle action** switches between empty only
+and every change. The panel saves each choice to the active controls file.
+The launcher also works with the HUD hidden. Left trigger still opens the
+equipment picker, X still opens Commands and **left grip + B** still reloads.
+These are the default bindings.
+
+## Manual reloading in The Phantom Pain
+
+In launcher controls choose **Manual reload**. The same setting is
+`manual_reload` under `[settings]` in `mgs5vr-controls.ini`.
+
+| Value | When to work the action |
+| --- | --- |
+| **0** (default) | Use your normal controls. |
+| **1** | Cycle after reloading an empty weapon. A top-off skips this step. |
+| **2** | Cycle after every magazine change, including top-offs. |
+
+1. On foot, hold **right grip** to ready a supported customized firearm.
+   Keep your trigger finger off the right trigger. Release the support hand.
+2. Reach for the seated magazine. Squeeze **left grip** and pull the part
+   clear along its axis. Bring it back to the floating holder and release.
+3. Squeeze the spare itself, lift it, then guide its feed end into the
+   opening. Push until you feel the seating pulse, then release.
+4. If the action needs cycling, reach for the slide, charging handle, bolt
+   or pump. Squeeze the left grip or use the **left trigger** on the part.
+   Pull through its stroke. Let a spring-loaded slide or handle go. Return
+   a manual bolt or pump before releasing.
+5. Check the native ammo readout on your **left forearm**. The game owns the
+   ammunition, timing and restrictions. A gesture alone cannot add rounds.
+
+For a fitted cylinder or hinged action, open the moving part first. Take
+the spare, seat it, then reverse the motion to close the action. The SS00
+uses the sliding barrel and the SS01 accepts the spare at the front opening.
+These launcher fits require a recognized barrel and one readable ammo feed.
+If the fitted part is missing or ambiguous, use the normal reload shortcut.
+
+**Loaded** counts the ammunition in the weapon, including a chambered
+round. With the tested SR00, a top-up changed 8 loaded and 34 in reserve
+to 9 loaded and 33 in reserve. Both add up to 42. Firing three shots
+then left 6 loaded and 33 in reserve, or 39 total.
+
+For detachable magazines, **red stripes on the pouch** mean you fired the
+last round. MGSV can refill the weapon counter automatically before your
+hand reaches the spare. Finish the magazine change and cycle the action
+to fire again. You can also use the normal reload shortcut. The physical
+gesture won't request a second reload when the game already refilled the
+gun. Stowing a dry weapon cancels the current hand movement. The same
+weapon still needs reloading when you draw it again.
+
+To move the pouch, squeeze the **yellow tab** on its left side, move your
+hand, then release. It follows the fitted torso. Its default position is
+18 cm left, 45 cm down and 40 cm forward in the upright draw frame. You can
+also set `ammo_pouch_x_cm`, `ammo_pouch_y_cm`, `ammo_pouch_z_cm` in controls.
+
+Missed the opening? Withdraw the spare and approach feed end first. Release
+to return an unseated spare. Stowing the weapon cancels the gesture. Keep
+**left grip + B** and the normal equipment picker available for any gun,
+including unmapped weapons. A partial magazine without a last-round event
+counts as a top-up. The game controls the reload animation and the time until
+you can fire. After a manual change the magazine stays at the moving
+receiver during that animation. The normal reload shortcut keeps its
+usual presentation. Stowing, changing guns or losing hand tracking ends
+the manual interaction.
+Released magazines do not create physical ammo pickups in the world.
+
 ## Weapons and hands
 
 | Action | Control |
@@ -204,7 +277,8 @@ needs a separate review.
 | Put the weapon away | Release right grip; the game performs its native stow animation |
 | Add the support hand | Squeeze left grip near the weapon's support socket and hold briefly |
 | Free the left hand | Release left grip or pull away from the support contact |
-| Reload | **Tap left grip + B**; the native reload moves the support hand, then releases it |
+| Reload | **Tap left grip + B** to request the standard reload in either mode |
+| Optional manual reload in TPP | [Use the fitted magazine, floating pouch and action](#manual-reloading-in-the-phantom-pain) with the weapon ready |
 | Pick up a dropped weapon / carry a person | **Hold B** at the native prompt; bare B remains a native hold |
 | Switch weapon while aiming | **Right grip + right-stick click** while ready; the longer chord consumes Dive |
 | Physical weapon-scope zoom | **Right-stick up** while ready; cycles the fitted scope's powers, while fixed-power sights stay fixed |
@@ -214,7 +288,7 @@ needs a separate review.
 The right hand owns the weapon grip. With support engaged, the line from the
 right controller to the left guides the authored barrel direction. The left
 hand retains the native support contact; reload animations temporarily own it.
-Reloads use a button rather than manual magazine grabbing.
+By default the game handles reloading. Leave **Manual reload** at 0 for this behavior.
 Round weapon scopes show an independent magnified scene only through the eye
 behind their rear lens; the surrounding world keeps its normal stereo view.
 Set `settings.scope_eye_relief_cm` in the controls file for the preferred
@@ -321,7 +395,56 @@ release left trigger. To turn it off, select **None** in the item picker and
 release. This is night vision, separate from optical binocular zoom. Its native
 upward slot has a small NVG label rather than a large rectangular card.
 
-For a grenade, choose **Support** with a first flick right and finish selection.
+**Body-mounted gear (The Phantom Pain)**
+
+Enable Body-mounted gear for ordinary on-foot play. The regular equipment
+menu and wrist picker still work. When full body is fitted, the chest,
+pelvis and legs carry their own contacts. A measured upper body contributes
+through the same body solve as the visible character. Mode 2 also works
+with the animated posture when tracking is unavailable.
+
+- Reach to a mounted custom firearm with your right hand. When the grip
+  pulses, squeeze Ready and lift. The holstered Geist P3 follows the
+  moving right thigh. Lift it 8 cm along the opening or up toward the
+  chest to request Ready. Your hand must travel with it. Turning your
+  thigh alone cannot complete the draw. Release partway to put it back.
+- Use Ready at the binocular's right grip on your chest and pull 8 cm.
+  Release to stow. For iDroid, use Support Grip above the left pockets
+  and pull with the left hand. Stow with the regular iDroid control.
+- On the fitted leather jacket the cargo pockets stay closed. Use Ready
+  at the right thigh for Support and Support Grip at the left for Items.
+  Each pocket has two rows of four entries, starting at the back of the
+  upper row. Other outfits and arms-only mode use two rows running from
+  front to back along the belt. Empty entries keep their places.
+- Squeeze at the contact pulse. Pull clear by 10 cm and keep squeezing
+  to inspect. Return the object to its compartment and release to stow,
+  or release away from it to select that exact native entry. The usual
+  use control operates the selected gear. Holding Support Grip at the
+  left waist still opens the wrist picker.
+**Quick draws.** In launcher settings or headset Controls, set **Teach a draw position** to 1 for hip primary, 2 for back primary, 3 for sidearm or 4 for last Support. Apply, close settings, face forward and squeeze Ready with your right controller where you want that slot. A pulse confirms the save and enables body draws. Leave at least 16 cm between positions. To equip, squeeze within 13 cm of the saved spot and move your hand 8 cm away. Release before drawing again. The positions follow the fitted torso. The native receiver takes priority where both can be reached.
+
+### Physical throwing in The Phantom Pain
+
+Enable **Hand-thrown support items** in the launcher or use the Field Kit
+switch. The default is off. Keep the trigger released.
+
+- For the selected throwable, squeeze Ready at your Support position
+  (right hip by default). Swing and release the grip. Opening your hand
+  slowly cancels the throw.
+- With body gear enabled, grip a throwable in its actual right-hand
+  compartment. Pull it clear by 10 cm, swing and open your hand during
+  the motion. A slow release away from the pocket selects the item. Return
+  it to its pocket and release to stow it.
+
+The gesture waits for the game to confirm the same Support slot and
+item. Placeable gear keeps its normal use control. You can always choose
+Support through the left-trigger picker.
+
+**Field gravity glove (The Phantom Pain).** Lower your weapon, point the open left hand at a herb, loose material or diamond within 12 metres and squeeze. A short vibration signals a lock. Pull the hand back about 11 cm to collect it. The game checks the selected locator again before applying its normal harvest.
+
+For a dropped weapon, keep squeezing after the pull while Snake picks it up. The glove requests the ordinary equipment swap for the selected world item. This path still needs an in-game rifle swap check.
+
+For the default grenade controls, choose **Support** with a first flick right and finish selection.
 Hold **right grip** to ready it. Move and tilt the **right hand** to position and
 direct the trajectory; **right trigger** throws. Hand elevation controls the arc,
 while right-stick left/right still turns. Left-stick click runs; **A** changes
@@ -520,16 +643,17 @@ ACC, that binding opens the left-hand iDroid instead.
 | Interaction | Control |
 | --- | --- |
 | Pick up a cassette | Reach either hand to it and squeeze that hand's grip; hold to carry. |
-| Insert a cassette | Align it with the open carrier, move it into the guide, then release grip to seat it. Sideways entry is rejected. At title, the tape selects its labeled native menu action when available. |
+| Insert a cassette | Slide either face along the amber guides. Release grip when the rails turn green. Continue and Options select the matching native row when the lid closes. |
+| Open Import, Online, Delete or Quit | With the tape seated, push PLAY with an empty index finger or squeeze Trigger near PLAY. Release the controls, then confirm or back out on the native panel. |
 | Eject and recover | With an empty open hand, touch the player's eject control with the index finger, then grip the presented tape. A nearby trigger press is the fallback when finger contact tracking is unavailable. |
 | Take a photo | Grip the camera with either hand, aim its lens, then press that hand's trigger in LIVE mode. A completed image produces a print at the front slot. |
-| Browse or reprint | While holding the camera, point the free hand at its BACK, NEXT or PRINT control and press the free-hand trigger. LIVE returns to shooting. |
-| Delete a digital photo | Select it in the camera, press DELETE, then press DELETE again to confirm. LIVE cancels. Printed copies are separate objects and remain. |
+| Browse or reprint | Press BACK, NEXT or PRINT with the free index finger, or point and squeeze Trigger. Lift clear between presses. LIVE returns to shooting. |
+| Delete a digital photo | Use Trigger on the trash icon. Release and use Trigger on the check mark to erase it, or select X to cancel. Existing prints remain. |
 | Take a note or carry a print | Squeeze grip at the notepad or an existing sheet with either hand. Keep grip held to carry. |
 | Type on a held sheet | Point the empty hand at the sheet and press its trigger. Point and trigger-select keyboard keys; DONE closes the editor. |
 | Draw or write | Grip the marker, hold that hand's trigger and touch its tip to a sheet. Release trigger to end the stroke. Either hand can hold the marker. |
-| Pin a note or photo | Hold it facing the board, place it close to the board surface, then release grip. Grab it again to remove it. |
-| Delete a paper object | Open its text editor, choose TRASH, then confirm with TRASH again. This removes that physical sheet. Release the holding grip before grabbing another object. |
+| Pin a note or photo | Face the picture into the cabin. Bring the back of the sheet to the board and release grip when green corners show its placement. Grab it again to remove it. |
+| Delete a paper object | Open its text editor and choose the trash icon. Choose the check mark to remove that sheet or X to cancel. Release the holding grip before grabbing another object. |
 | Inspect a mounted rifle in the ACC | Grip its receiver with either hand; release to return the complete assembly to its saved mount. It retains native firing restrictions and loadout identity. |
 
 FREEZE on the camera is available only when the active gameplay scene supports
@@ -537,11 +661,11 @@ the world-pause lease; it is unavailable in the title cabin. Releasing the camer
 ends its freeze request. The collection supports 32 physical sheets and 512
 digital photos; a full collection cannot create another item of that type.
 
-These controls are implemented. Current retained runs cover scoped cassette,
-camera, note, marker and board actions; clear moving hand contact, original
-cassette-lid motion, wider placements and physical-headset comfort remain open.
-The title tape **DOWNLOAD MGSV: GZ SAVE DATA** is the native save-import action;
-it does not launch Ground Zeroes or provide its missing VR adapters.
+The carrier moves with the lid. Keep the rack in focus until it finishes
+closing. Switching to the native panel cancels a pending title selection.
+Moving hand contact, lid alignment and comfort still need a headset check.
+The **DOWNLOAD MGSV: GZ SAVE DATA** tape opens the import choice in The
+Phantom Pain. To play Ground Zeroes, choose it in the Field Kit launcher.
 
 Hands follow the controllers when reaching toward D-Dog. An open-hand stroke
 in contact with the native dog triggers his response. There is no dog-specific

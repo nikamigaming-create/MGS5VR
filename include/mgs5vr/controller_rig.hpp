@@ -4,6 +4,7 @@
 #include "input_bridge.hpp"
 namespace mgs5vr {
 bool controllerThrowReady() noexcept;
+uint64_t consumedHandThrow() noexcept;
 void installControllerRig(uintptr_t imageBase,bool idroidEffectProbe=false,bool idroidEffectRetarget=false);
 void observeControllerRigOwner(uintptr_t owner) noexcept;
 PlayerPosture nativePlayerPosture() noexcept;
@@ -15,8 +16,8 @@ uint8_t takeCabinWeaponHaptics() noexcept;
 // After the native model's own palette publication, move only an exactly
 // owned magnifier hinge to the zoom mode from that completed body frame.
 void refreshNativeWeaponMagnifier(uintptr_t modelInterface,uint32_t index) noexcept;
-TravelMode nativeTravelMode() noexcept;
 uint16_t nativePlayerAction() noexcept;
+TravelMode nativeTravelMode(uint16_t nativeAction=nativePlayerAction()) noexcept;
 NativeVehicleView nativeVehicleView() noexcept;
 // Called only at the native camera-publication boundary, before either eye.
 // Republishes the owned paused skin and its attachments without a game tick.

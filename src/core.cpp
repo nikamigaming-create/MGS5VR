@@ -23,6 +23,10 @@ Pose inverse(Pose p) {
     const Quat q{-p.orientation.x,-p.orientation.y,-p.orientation.z,p.orientation.w};
     return {q,rotate(q,p.position*-1)};
 }
+Pose relativePose(Pose parent,Pose child) {
+    const auto r=parent.orientation;
+    return compose(Pose{{-r.x,-r.y,-r.z,r.w},{}},Pose{child.orientation,child.position-parent.position});
+}
 bool valid(Pose p) {
     const auto q=p.orientation;
     const float n=q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w;

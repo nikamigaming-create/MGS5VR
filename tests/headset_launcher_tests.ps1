@@ -23,13 +23,14 @@ function Get-ItemProperty {
 }
 function Start-Process {
     param([string]$FilePath,[string]$WorkingDirectory,[string]$WindowStyle,[switch]$PassThru)
-    Assert ($FilePath -eq (Join-Path $mgsFixture 'mgsvtpp.exe')) 'Must launch the selected game, never restart Steam.'
+    Assert ($FilePath -eq (Join-Path $mgsFixture $expectedExe)) 'Must launch the selected game, never restart Steam.'
     Assert ($WorkingDirectory -eq $mgsFixture) 'Game working directory changed.'
     $mgsLaunches.Add(@{runtime=$env:XR_RUNTIME_JSON; layers=$env:XR_ENABLE_API_LAYERS; paths=$env:XR_API_LAYER_PATH; headless=$env:OPENXR_SIMULATOR_HEADLESS; appid=$env:SteamAppId; gameid=$env:SteamGameId})
     if ($mgsFailLaunch) { throw 'Authored launch failure' }
     return [pscustomobject]@{Id=456}
 }
 try {
+    $expectedExe='mgsvtpp.exe'
     New-Item -ItemType Directory -Path $mgsFixture | Out-Null
     $mgsOperator=Join-Path $mgsFixture 'operator'; $mgsOther=Join-Path $mgsFixture 'other'
     New-Item -ItemType Directory -Path $mgsOperator,$mgsOther | Out-Null
@@ -96,6 +97,16 @@ try {
     Refuses { & $mgsTool -RuntimeManifest $mgsPhysical } '*Authored launch failure*'
     Assert ($env:XR_RUNTIME_JSON -eq $mgsSim -and $env:XR_ENABLE_API_LAYERS -eq 'XR_APILAYER_METAX_operator;XR_APILAYER_other') 'Failure did not restore the calling environment.'
     Assert ($env:SteamAppId -eq '892970' -and $env:SteamGameId -eq '892970') 'Failed launch did not restore Steam identity.'
+    $mgsFailLaunch=$false
+    $expectedExe='MgsGroundZeroes.exe'
+    $gzPath=Join-Path $mgsFixture $expectedExe
+    [IO.File]::WriteAllText($gzPath,'Ground Zeroes test fixture')
+    Refuses { & $mgsTool -GameDir $mgsFixture } '*exactly one*'
+    Refuses { & $mgsTool -GameExe $mgsPhysical } '*Choose mgsvtpp*'
+    Refuses { & $mgsTool -GameExe $gzPath -RestartSteam } '*already running*'
+    & $mgsTool -GameExe $gzPath -RuntimeManifest $mgsPhysical
+    Assert ($mgsLaunches[-1].appid -eq '311340' -and $mgsLaunches[-1].gameid -eq '311340') 'Wrong GZ identity.'
+    Assert ($env:SteamAppId -eq '892970' -and $env:SteamGameId -eq '892970') 'GZ leaked Steam identity.'
     Write-Output 'Headset launcher: saved-provider precedence, explicit override, invalid-preference refusal, simulator isolation, missing-runtime fallback, Steam identity isolation, unrelated layers, dry run, live-game refusal and failure cleanup passed.'
 } finally {
     foreach ($mgsName in $mgsNames) { [Environment]::SetEnvironmentVariable($mgsName,$mgsOriginal[$mgsName],'Process') }

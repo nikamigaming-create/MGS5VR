@@ -21,6 +21,9 @@ private:
     Ptr<ID3D11DepthStencilState> depth_;
     Ptr<ID3D11Texture2D> source_;
     Ptr<ID3D11ShaderResourceView> image_;
+    Ptr<ID3D11Texture2D> directSource_;
+    Ptr<ID3D11ShaderResourceView> directImage_;
+    unsigned directSlice_{};
     D3D11_TEXTURE2D_DESC sourceDesc_{};
     struct Target {Ptr<ID3D11Texture2D> image;Ptr<ID3D11RenderTargetView> view;bool encoded{};};
     std::vector<Target> targets_;

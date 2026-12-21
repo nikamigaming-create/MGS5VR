@@ -126,13 +126,17 @@ if ($mgsNativeAdapter -and $EnableControllerRigExperiment) {
         'retail-assets\shaders\dx11\fox3ddf_blin_4mt-ps.dxbc' = 'CABC964687CD259E0189B33968B090980AAB7E12A9C603E8560536AE2A9E64FE'
     }
 }
+if ($mgsNativeAdapter -and $EnableControllerRigExperiment) {
+    $mgsPouchAssets = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'pouch-assets.json') | ConvertFrom-Json
+    foreach ($asset in $mgsPouchAssets.PSObject.Properties) { $mgsAssetHashes[$asset.Name.Replace('/','\')] = $asset.Value }
+}
 if (-not $mgsNativeAdapter -and $EnableHeadCameraExperiment) {
-    $mgsAssetHashes = @{
-        'retail-assets\Assets\tpp\item\bin\Scenes\bin0_main0_def.fmdl' = 'D559B632CF3255FC45D62289D712EED6E02BA8CB6DB0A8FC8E0C96FB526C5F19'
-        'retail-assets\Assets\tpp\item\bin\Pictures\bin0_main0_def_c00_bsm.dds' = '7CB40D536F37FAA66D8153EF04AFE6A23331D5BCE45908DC7AA3F63558F566B3'
-        'retail-assets\Assets\tpp\item\bin\Pictures\bin0_main0_def_nrm.dds' = '285C9A61B02B5798E79A5013B49CE3344B1F196AE2A56814AB7DB6BFB9028EB4'
-        'retail-assets\Assets\tpp\item\bin\Pictures\bin0_main0_def_srm.dds' = '20F1D6B3C6E13C149A79FC3526A524F442FC3457BCEAA5CE775579BD0D43B61D'
-        'retail-assets\Assets\tpp\item\bin\Pictures\bin0_main0_def_mtm.dds' = '88C9679A783ECE860F6182D4444B0AD07B59771BE2D1B0EEDAB166E4F18B3E13'
+    $mgsProfile=Get-Content -Raw -LiteralPath (Join-Path $mgsRoot 'profiles/gz-1.0.0.5.json') | ConvertFrom-Json
+    if ($mgsProfile.sha256 -ine $mgsHash -or @($mgsProfile.owned_optics.PSObject.Properties).Count -ne 5) {
+        throw 'Missing or incompatible Ground Zeroes optic profile.'
+    }
+    foreach ($asset in $mgsProfile.owned_optics.PSObject.Properties) {
+        $mgsAssetHashes[$asset.Name.Replace('/','\')] = $asset.Value
     }
 }
 foreach ($mgsName in $mgsAssetHashes.Keys) {

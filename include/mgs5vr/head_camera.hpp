@@ -1,7 +1,12 @@
 #pragma once
+#include "arm_ik.hpp"
+#include "body_draw.hpp"
+#include "manual_reload.hpp"
+#include "wrist_kit.hpp"
 #include "cabin_props.hpp"
 #include "cabin_studio.hpp"
 #include "core.hpp"
+#include "input_bridge.hpp"
 #include "optic_rig.hpp"
 #include "room_bounds.hpp"
 #include "stereo.hpp"
@@ -21,19 +26,38 @@ struct HeadCameraStatus { bool enabled{},active{},pending{}; HeadCameraStop reas
     // 7 player resume, 8 pending camera, 9 scene resume, 10 explicit recenter.
     uint8_t activationCause{};uintptr_t sourceCamera{},sourcePlayerOwner{};uint64_t ownerHeadTime{};
     // Last retirement entry: 1 loading, 2 menu, 3 missing exact skin join.
-    uint8_t awaitCause{},awaitJoinFlags{};uint64_t awaitTime{},awaitOwnerAge{};
+    uint8_t awaitCause{},awaitJoinFlags{};uint64_t awaitTime{},awaitOwnerAge{},menuGeneration{};
 };
 // New pixels require a currently accepted camera publication. Suspended
 // sources can retain only an image that was admitted before the suspension.
 constexpr bool mayAcceptNewStereoPair(HeadCameraStatus status) noexcept {
     return status.active&&!status.suspended;
 }
+// Only the pose differs. Ownership, clock, and the original skin age limit
+// must all still be valid, even for a brief presentation handoff.
+constexpr bool shortRigPoseGap(const HeadCameraStatus& status) noexcept {
+    return status.active&&status.suspended&&status.reason==HeadCameraStop::rigFrameMismatch
+        &&status.rigRejectFlags==2&&status.rigAgeMs<=150;
+}
+constexpr bool recentHandoffImage(uint64_t event,uint64_t image,uint64_t now,uint64_t limit) noexcept {
+    return event&&image&&now>=event&&now-event<=limit&&now>=image&&now-image<=limit;
+}
+// A late first skin publication can suspend the camera during the menu
+// handoff. Keep the already uploaded quad until stereo takes ownership.
+constexpr bool mayPresentPendingMenu(HeadCameraStatus status,bool pending,bool tracked) noexcept {
+    return tracked&&pending&&status.active&&(!status.suspended
+        ||status.reason==HeadCameraStop::staleRig||status.reason==HeadCameraStop::awaitingRig);
+}
 // This only permits reprojecting an image already admitted with its exact rig
 // and eye poses. A rejected or delayed source rig is never published as new pixels.
-constexpr bool mayReprojectAcceptedStereo(HeadCameraStatus status) noexcept {
+constexpr bool mayReprojectAcceptedStereo(HeadCameraStatus status,bool leavingTrackedTitle=false) noexcept {
     return status.active&&(!status.suspended||status.reason==HeadCameraStop::trackingLost||status.reason==HeadCameraStop::staleTracking
         ||status.reason==HeadCameraStop::playerHeadUnavailable||status.reason==HeadCameraStop::staleRig||status.reason==HeadCameraStop::awaitingRig
-        ||(status.reason==HeadCameraStop::rigFrameMismatch&&status.rigRejectFlags==10&&status.rigAgeMs>150));
+        ||(status.reason==HeadCameraStop::rigFrameMismatch
+            &&((status.rigRejectFlags==10&&status.rigAgeMs>150)
+                // Cover the native title-closing tick. The preceding physical
+                // Continue pulse has its own bounded, exact-owner guard.
+                ||(leavingTrackedTitle&&shortRigPoseGap(status)))));
 }
 // A planned native menu/loading transition may retain explicitly frozen
 // surroundings. A failed camera/pose transaction must not become that scene.
@@ -60,6 +84,19 @@ struct ControllerFrame {
     bool presentationFocused{};
     uint64_t presentationEpoch{};
     bool weaponReady{};
+    bool fieldGear{},fieldIdroidAvailable{},binocularSelected{};
+    std::array<std::optional<Pose>,2> palmFromFieldDevice{};
+    std::array<unsigned,3> fieldWeapons{};
+    std::array<unsigned,16> fieldPockets{};
+    bool manualReload{};
+    WristKitFrame wristKit{};
+    float kitPointing{};
+    std::array<int,3> fieldRounds{-1,-1,-1};
+    std::array<int,3> launcherRounds{-1,-1,-1};
+    ReloadPresentation reload{};
+    std::optional<ReloadGrip> submittedMagazine;
+    std::optional<PouchGrip> pouchGrip;
+    std::optional<ReceiverPull> receiverPull;
     bool supportGrip{};
     bool vehicleControls{};
     // Native occupancy survives iDroid focus and presentation-only frames.
@@ -76,6 +113,9 @@ struct ControllerFrame {
     uint16_t nativeActionId{};
     std::array<float,2> mountedStickAxes{};
     std::array<bool,2> mountedHandGrip{};
+    std::optional<PointThrow> throwableRelease; // World-space palm and velocity at grip release.
+    uint64_t throwableReleaseItem{};
+    uint64_t throwableReleaseId{};
     bool nativeGamepad{}; // Physical XInput owns actions and native animated hands.
     bool wheelGrip{};
     bool rightWheelGrip{},vehicleWeaponIntent{};
@@ -145,24 +185,49 @@ struct ControllerFrame {
     CabinBenchFrame openingBench{};
     CabinLayout openingLayout{};
     std::shared_ptr<const CabinStudioFrame> studio;
+    // The first title skin transaction measures the furniture. It cannot
+    // require the verified layout that only that transaction can publish.
+    bool openingRoomRequested{};
     bool openingPropsActive{};
+    bool needsCabinAnchor() const noexcept {
+        return cabinPlay||(openingRoomRequested&&frontEnd&&openingBackend
+            &&!loading&&!avatarEditor&&!scriptedDemo&&!authoredCamera);
+    }
     bool cameraWorldFrozen{}; // Acknowledged mod-owned native pause, never a stock menu.
     Pose openingOrigin{};
     Pose openingWorldOrigin{}; // Native anchor captured once, before collision correction.
     bool openingWorldAnchored{};
     PlayerPosture playerPosture{PlayerPosture::unknown};
-    bool fullBody{},seatedMode{},cinematicFreeMove{true};
+    bool fullBody{},nativePostureIk{},seatedMode{},cinematicFreeMove{true};
+    bool anatomicalBodyCamera{}; // Stable across visual toggles and body tracking loss.
+    std::optional<TrackedUpperBody> trackedUpperBody;
+    BodyTrackingStatus bodyTrackingStatus{};
+    bool drawsFullBody() const noexcept {
+        // A transient missing field posture can occur during the prone
+        // handoff. Keep the limbs out of the eye pass until the new stance
+        // is confirmed. Authored seated contexts carry their own ownership.
+        const bool seatedOwner=cabinPlay||cabinTransit||vehicleMounted||stationaryWeaponAction(nativeActionId);
+        return fullBody&&(trackedUpperBody.has_value()||(nativePostureIk&&presentationFocused))&&playerPosture!=PlayerPosture::prone
+            &&(playerPosture!=PlayerPosture::unknown||seatedOwner);
+    }
     bool eyepatch{true};
     bool rocketArmScreen{true};
     float rocketArmScreenWidth{.20f};
     bool coverAssistance{true};
     std::array<float,2> cinematicMove{};
+    uint64_t referenceChain{};
+    Pose referenceFromLocal{};
 };
 // A platform overlay takes input focus, not ownership of the game scene.
 // Keep presentation settings and native scene identity; discard every action.
 inline ControllerFrame passiveControllerFrame(ControllerFrame frame,int64_t time,uint64_t epoch){
     frame.hands={};frame.optic={};frame.strikeCurl={};frame.cabinMove={};frame.cinematicMove={};
+    frame.trackedUpperBody.reset();
     frame.presentationFocused=false;
+    frame.fieldGear=frame.fieldIdroidAvailable=frame.binocularSelected=false;
+    frame.palmFromFieldDevice={};frame.receiverPull.reset();frame.pouchGrip.reset();frame.fieldPockets={};
+    frame.manualReload=false;frame.reload={};frame.fieldRounds=frame.launcherRounds={-1,-1,-1};
+    frame.wristKit={};frame.kitPointing=0;
     frame.weaponReady=frame.supportGrip=frame.vehicleControls=frame.nativeActionControls=frame.wheelGrip=false;
     frame.rightWheelGrip=frame.vehicleWeaponIntent=false;
     frame.mountedHandGrip={};frame.mountedStickAxes={};
@@ -192,6 +257,10 @@ struct WeaponRigDiagnostics {
     uintptr_t magnifierInterface{},magnifierModel{};
     uint32_t magnifierIndex{};
     uint64_t magnifierModelCode{};
+    uintptr_t reloadGunList{},reloadAmmoList{};
+    uint32_t reloadPart{};
+    uint64_t reloadVisualUpdates{};
+    uint32_t reloadVisualStage{};
 };
 struct HeadCameraSample {
     struct BodyRig {
@@ -199,6 +268,8 @@ struct HeadCameraSample {
         uint32_t rejection{}; // 1 source, 2 spine, 3 eye fit, 4 leg, 5 final eyes.
         uint32_t floorQueries{},floorContacts{},headContacts{};
         Pose pelvis{},chest{},head{},eye{};
+        std::array<Pose,2> shoulders{},elbows{};
+        bool armsSolved{};
         Vec3 eyeError{}; // Solved anatomical eyes minus this skin transaction's submitted viewer.
         std::array<Pose,2> feet{};
         std::array<float,2> floorClearance{};
@@ -207,7 +278,7 @@ struct HeadCameraSample {
         std::array<float,2> nativeFloorClearance{};
     };
     Pose nativePose{}, headPose{};
-    uint64_t trackingSequence{}, activation{};
+    uint64_t trackingSequence{}, activation{}, cabinSceneGeneration{};
     bool applied{};
     EyeFrame eye{};
     std::array<EyeView,2> views{};
@@ -218,7 +289,20 @@ struct HeadCameraSample {
     Vec3 playerHead{};
     uintptr_t anatomicalEyeModel{}; // Matching original skin, retained only by an admitted frozen/menu frame.
     BodyRig body;
-    Pose cabinBasePose{}; // Passenger anchor before tracked head motion, from this exact player publication.
+    // Native world transforms from this skin, also used by contact arbitration.
+    std::optional<Pose> drawReference,binocularMount,idroidMount,itemPocket;
+    bool sortieCargoPockets{};
+    std::array<std::optional<Pose>,2> fieldDevicePose{};
+    uint64_t sidearmCode{},sidearmAmmoCode{};
+    std::optional<Pose> sidearmHolster,sidearmReceiver,sidearmMagazine,sidearmLight;
+    bool sidearmLightChannel{};
+    PouchContents pouchContents{};
+    // This geometry is only present with a supported raised gun. Eye,
+    // input and visibility readers retain the same immutable publication.
+    std::shared_ptr<const ReloadRig> reloadRig;
+    std::optional<PouchEntry> carriedPouchItem;
+    std::array<MountedReceiver,6> mountedReceivers{};
+    Pose cabinBasePose{}; // Unwalked passenger or ACC handset anchor before tracked head motion.
     bool cabinBaseTracked{};
     ControllerFrame controllers{};
     uint64_t rigSequence{};
@@ -271,7 +355,34 @@ struct HeadCameraSample {
     bool rocketArmGuidance{};
     Pose rocketArmSocket{}; // Solved left forearm end, from this skin publication.
     bool rocketArmSocketTracked{};
+    Vec3 horizontalHeadTravel{}; // Physical lean from the calibrated origin in native world axes.
 };
+
+// Only the two reproduced player scenes get a separate GPU delivery
+// deadline. Loading, authored shots, transfers and world panels keep the
+// ordinary deadline even when a previous skin still exists.
+inline bool trackedSceneControls(const ControllerFrame& controls) noexcept {
+    return controls.presentationFocused&&!controls.frontEnd&&!controls.loading&&!controls.avatarEditor
+        &&!controls.nativeSceneCanvas&&!controls.authoredCamera&&!controls.scriptedDemo&&!controls.cabinTransit;
+}
+inline StereoDeliveryOwner trackedDeliveryOwner(const HeadCameraStatus& status,const ControllerFrame& controls,
+                                                bool tracking,bool groundZeroes) noexcept {
+    if(!tracking||!status.activation||!mayAcceptNewStereoPair(status)||!trackedSceneControls(controls)
+       ||(!groundZeroes&&!controls.cabinPlay)||status.nativeMenuOpen!=status.nativeIdroidOpen
+       ||(status.nativeMenuOpen&&(!status.nativeIdroidOpen||!controls.handheldMenus||controls.nativeGamepad)))return {};
+    const StereoDeliveryOwner owner{status.sourceCamera,status.sourcePlayerOwner,controls.referenceEpoch,
+        controls.presentationEpoch,status.menuGeneration,status.nativeIdroidOpen};
+    return owner.complete()?owner:StereoDeliveryOwner{};
+}
+inline StereoDeliveryOwner trackedDrawOwner(uintptr_t camera,const HeadCameraSample& sample,
+                                            const HeadCameraStatus& status,bool groundZeroes) noexcept {
+    if(!sample.applied||!sample.rigSequence||!sample.trackingSequence||!sample.sampleTime
+       ||sample.activation!=status.activation||camera!=status.sourceCamera
+       ||sample.playerOwner!=status.sourcePlayerOwner||sample.menuGeneration!=status.menuGeneration
+       ||sample.menuOpen!=status.nativeMenuOpen||sample.menuIdroid!=status.nativeIdroidOpen
+       ||sample.menuWorldQuad)return {};
+    return trackedDeliveryOwner(status,sample.controllers,sample.stereoTracked,groundZeroes);
+}
 // Native listener adapters consume the center-head pose from the camera's
 // existing publication, never a newer tracking sample or an individual eye.
 std::optional<Pose> trackedListenerPose(const HeadCameraSample& frame,
@@ -343,17 +454,20 @@ private:
     Pose head_{}, origin_{},frontEndOrigin_{},frontEndPanel_{};
     Pose lastTitleSource_{},avatarEditorBackdrop_{};
     uintptr_t camera_{},playerOwner_{};
-    uint64_t time_{},sequence_{},activation_{};
+    uint64_t time_{},sequence_{},activation_{},cabinSceneGeneration_{};
     uint8_t activationCause_{};
     uint8_t awaitCause_{},awaitJoinFlags_{};uint64_t awaitTime_{},awaitOwnerAge_{};
     uint64_t sceneTransitionActivation_{},sceneTransitionAt_{}; // Intentional native shot/control handoffs only.
     uint64_t trackingEpoch_{};
+    uint64_t trackingChain_{};
+    Pose referenceFromLocal_{};
     uint64_t fieldPostureUntil_{}; // Native helicopter exit may retain its seated/crouched flag.
     float units_{1};
     float seatedHeadY_{};
     bool seatedMode_{};
     float snapYaw_{};
     Vec3 snapTranslation_{}; // Native-yaw local, not a persistent world-space offset.
+    float pivotRadius_{};
     bool enabled_{},tracking_{},pending_{},active_{};
     bool stereoTracking_{};
     bool suspended_{};
@@ -374,6 +488,7 @@ private:
     bool recenterPending_{};
     bool lastTitleSourceValid_{},avatarEditorBackdropValid_{};
     bool scriptedDemoActive_{};
+    bool frontEndOriginActive_{};
     Pose headLookLessonAnchor_{};
     uint64_t headLookLessonKey_{};
     struct CinematicFollowState {
@@ -395,6 +510,8 @@ private:
         uintptr_t eyeModel{};
         uint64_t eyeTime{};
         bool eyeSettling{};
+        Vec3 mountEntryPosition{};
+        uint64_t mountEntryUntil{};
     } driverView_;
     VehicleViewHeading vehicleHeading_;
     uintptr_t vehicleHeadingCamera_{},vehicleHeadingOwner_{};

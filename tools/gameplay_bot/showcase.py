@@ -115,6 +115,18 @@ def weapon(live, policy, seconds):
 
 
 def run(live, behavior, policy, seconds):
+    if policy.get('kind') in ('cabin-dog','cabin-rats'):
+        from .cabin_actor_film import shoot
+        if policy['kind']=='cabin-rats' and policy.get('lift'):
+            from .live import ROOT,load_tool
+            case=load_tool('reviewed_acc_rat_contact',ROOT/'private/cockpit-actors-20261109/rat-contact-case.py')
+            return case.inspect(live,seconds,policy)
+        return shoot(live, 'dog' if policy['kind']=='cabin-dog' else 'rats',policy.get('stroke') is True)
+    if policy.get('kind')=='body-draws':
+        from .draw_film import perform
+        for slot in ('hip','back','sidearm','support'):
+            perform(live,slot)
+        return {'status':'observed','requested_slots':['hip','back','sidearm','support']}
     if policy.get('reviewed_security_fixture') is True and policy.get('kind') in ('idroid', 'menu-pages'):
         # This isolated, reviewed free-play save opens the native FOB help once.
         # Acknowledge only its identified owner; it is not ordinary navigation.

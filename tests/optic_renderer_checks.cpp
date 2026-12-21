@@ -2,9 +2,75 @@
 #include "mgs5vr/optic_renderer.hpp"
 #include "mgs5vr/optic_markers.hpp"
 #include "mgs5vr/input_bridge.hpp"
+#include "../src/prop_lighting.hpp"
+#include <d3dcompiler.h>
+#include <cstring>
 #include <iostream>
 #include <stdexcept>
 
+namespace {
+void testSceneMeter(ID3D11Device* device,ID3D11DeviceContext* context){
+    using namespace mgs5vr;
+    ComPtr<ID3DBlob> code,errors;
+    if(FAILED(D3DCompile(prop_light::meter,sizeof(prop_light::meter)-1,"scene light",nullptr,nullptr,
+             "main","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors)))
+        throw std::runtime_error(errors?static_cast<const char*>(errors->GetBufferPointer()):"light shader compile");
+    prop_light::Meter light;
+    if(!light.initialize(device,code->GetBufferPointer(),code->GetBufferSize()))
+        throw std::runtime_error("scene light allocation");
+    D3D11_TEXTURE2D_DESC d{};d.Width=d.Height=96;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+    d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+    d.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    ComPtr<ID3D11Texture2D> scene,staging;
+    ComPtr<ID3D11RenderTargetView> target;ComPtr<ID3D11ShaderResourceView> input;
+    checkHr(device->CreateTexture2D(&d,nullptr,&scene),"Create lighting scene");
+    checkHr(device->CreateRenderTargetView(scene.Get(),nullptr,&target),"Create lighting target");
+    checkHr(device->CreateShaderResourceView(scene.Get(),nullptr,&input),"Create lighting source");
+    d.Width=2;d.Height=1;d.BindFlags=0;d.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;
+    d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    checkHr(device->CreateTexture2D(&d,nullptr,&staging),"Create lighting readback");
+    EyeFrame eye{};eye.projected=true;eye.activation=19;eye.sourceSequence=101;eye.sampleTime=1000;
+    const std::array<float,16> view{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    const auto measure=[&](float red,float green,float blue,bool cabin=false){
+        const float rgb[]{red,green,blue,1};
+        context->ClearRenderTargetView(target.Get(),rgb);
+        context->CSSetShaderResources(1,1,input.GetAddressOf());
+        if(!light.update(context,input.Get(),eye,view,cabin,false)||!light.matches(eye))
+            throw std::runtime_error("no scene light for current eye");
+        ComPtr<ID3D11ShaderResourceView> original;
+        context->CSGetShaderResources(1,1,&original);
+        if(original.Get()!=input.Get())throw std::runtime_error("scene meter changed game binding");
+        ID3D11ShaderResourceView* empty=nullptr;context->CSSetShaderResources(1,1,&empty);
+        ComPtr<ID3D11Resource> data;
+        light.samples[light.active].view->GetResource(&data);
+        context->CopyResource(staging.Get(),data.Get());
+        D3D11_MAPPED_SUBRESOURCE read{};
+        checkHr(context->Map(staging.Get(),0,D3D11_MAP_READ,0,&read),"Read scene light");
+        std::array<float,8> sample{};
+        std::memcpy(sample.data(),read.pData,sizeof(sample));
+        context->Unmap(staging.Get(),0);
+        for(float value:sample)if(!std::isfinite(value))throw std::runtime_error("invalid scene meter output");
+        return sample;
+    };
+    const auto cool=measure(.010f,.014f,.017f);
+    eye.eye=1;
+    const auto stereo=measure(.15f,.18f,.21f);
+    if(stereo!=cool||cool[0]>=cool[2]||cool[1]<.1f||cool[1]>.23f)
+        throw std::runtime_error("stereo light mismatch or incorrect sRGB decode");
+    eye.eye=0;++eye.sourceSequence;eye.sampleTime+=11;
+    const auto next=measure(.12f,.067f,.031f);
+    ++eye.activation;++eye.sourceSequence;eye.sampleTime+=11;
+    const auto warm=measure(.12f,.067f,.031f);
+    if(warm[0]<=warm[2]||warm[3]*warm[0]<=cool[3]*cool[0]*5
+       ||next[0]<=cool[0]||next[0]>=warm[0]*.55f)throw std::runtime_error("light adaptation or reset");
+    ++eye.sourceSequence;eye.sampleTime+=11;
+    const auto cabin=measure(0,0,0,true);
+    if(cabin[3]<=warm[3]||cabin[0]<.27f||cabin[0]>.6f)
+        throw std::runtime_error("cabin transition or dark floor");
+    std::cout<<"Stereo scene light, binding restore, adaptation and cabin floor passed. Night / dawn red "
+        <<cool[0]<<" / "<<warm[0]<<"\n";
+}
+}
 int opticRendererChecks(){
     using namespace mgs5vr;
     try{
@@ -12,6 +78,7 @@ int opticRendererChecks(){
         const D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0;
         checkHr(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,&level,1,D3D11_SDK_VERSION,
             &device,nullptr,&context),"Create asset-free optic fixture");
+        testSceneMeter(device.Get(),context.Get());
         D3D11_TEXTURE2D_DESC desc{};desc.Width=desc.Height=128;desc.MipLevels=desc.ArraySize=1;
         desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;desc.SampleDesc.Count=1;desc.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
         ComPtr<ID3D11Texture2D> target,scene;ComPtr<ID3D11RenderTargetView> targetView,sceneView;

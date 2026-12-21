@@ -1,4 +1,5 @@
 #include "mgs5vr/native_actions.hpp"
+#include "mgs5vr/body_draw.hpp"
 #include "mgs5vr/native_controls.hpp"
 #include "mgs5vr/native_text_input.hpp"
 #include "mgs5vr/vehicle_weapon.hpp"
@@ -27,6 +28,7 @@
 #include "native_god_mode_script.hpp"
 #include "native_idroid_interruption_script.hpp"
 #include "native_idroid_open_script.hpp"
+#include "native_idroid_stow_script.hpp"
 #include <windows.h>
 #include <MinHook.h>
 #include <intrin.h>
@@ -35,6 +37,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <fstream>
@@ -264,20 +267,19 @@ std::optional<CabinStowTerminal> cabinStowTerminal(){
        ||readKnown<uintptr_t>(*system+0x7c0)!=terminal)return {};
     return CabinStowTerminal{*system,*terminal,*open==1,*closing==1};
 }
-std::string cabinStowPlayerGuard(const CabinStowPlayer& owner){
-    // AndCheckStatus alone returns false when the local player is unavailable.
-    // Match its native local index to the current typed render/player owner.
-    return "if type(TppMission)~='table' or type(TppMission.IsHelicopterSpace)~='function' "
-        "or type(vars)~='table' or type(vars.missionCode)~='number' or not TppMission.IsHelicopterSpace(vars.missionCode) "
-        "or type(TppSequence)~='table' or type(TppSequence.GetCurrentSequenceName)~='function' "
-        "or TppSequence.GetCurrentSequenceName()~='Seq_Game_MainGame' "
-        "or type(PlayerInfo)~='table' or type(PlayerInfo.GetLocalPlayerIndex)~='function' "
-        "or type(PlayerInfo.AndCheckStatus)~='function' or type(PlayerStatus)~='table' "
-        "or type(PlayerStatus.SUBJECT)~='number' then return 'unknown owner' end "
-        "local playerIndex=PlayerInfo.GetLocalPlayerIndex(); if type(playerIndex)~='number' or playerIndex~="
-        +std::to_string(owner.index)+" then return 'different owner' end "
-        "local subject=PlayerInfo.AndCheckStatus{PlayerStatus.SUBJECT}; "
-        "if type(subject)~='boolean' then return 'unknown owner' end ";
+std::string stowScript(std::string_view action,bool requireCabin,bool completedGuideEligible,
+                       const std::optional<CabinStowPlayer>& player={}){
+    std::string script="local stowAction='";
+    script+=action;
+    script+="'\nlocal requireCabin=";
+    script+=requireCabin?"true":"false";
+    script+="\nlocal completedGuideEligible=";
+    script+=completedGuideEligible?"true":"false";
+    script+="\nlocal playerIndex=";
+    script+=player?std::to_string(player->index):"nil";
+    script+='\n';
+    script+=nativeIdroidStowScript;
+    return script;
 }
 MenuMaskRead menuInputMask(uintptr_t object){
     MenuMaskRead value;SIZE_T bytes{};
@@ -731,6 +733,34 @@ bool publishFastInput(const std::string& request,std::string& result){
     if(request=="inspect-ui-draws"||request=="diagnostics:ui-draws:reset"){
         result=inspectUiDrawInventory(request.ends_with(":reset"));return true;
     }
+    constexpr std::string_view iobtPrefix="diagnostics:iobt-test:";
+    if(request.starts_with(iobtPrefix)){
+        const auto arg=request.substr(iobtPrefix.size());
+        if(arg=="off"){
+            clearBodyTrackingOverride();
+            result="{\"ok\":true,\"active\":false}";
+            return true;
+        }
+        std::istringstream in(arg);
+        std::array<float,18> values{};
+        bool ok=true;
+        for(float& v:values){if(!(in>>v)||!std::isfinite(v)){ok=false;break;}}
+        uint64_t ttlMs=10000;
+        if(ok){uint64_t custom{};if(in>>custom)ttlMs=std::clamp<uint64_t>(custom,200,15000);}
+        if(ok){
+            const TrackedUpperBody sample{
+                {values[0],values[1],values[2]},
+                {values[3],values[4],values[5]},
+                {{{values[6],values[7],values[8]},{values[9],values[10],values[11]}}},
+                {{{values[12],values[13],values[14]},{values[15],values[16],values[17]}}}
+            };
+            publishBodyTrackingOverride(sample,steadyMilliseconds()+ttlMs);
+            result="{\"ok\":true,\"active\":true,\"simulated\":true,\"ttl_ms\":"+std::to_string(ttlMs)+"}";
+        }else {
+            result="{\"ok\":false,\"error\":\"expected 18 finite floats (chest neck lShoulder rShoulder lElbow rElbow) [ttl_ms]\"}";
+        }
+        return true;
+    }
     constexpr std::string_view coverPrefix="diagnostics:cover-probe:";
     constexpr std::string_view coverInspectPrefix="inspect-cover-probe:";
     if(request.starts_with(coverPrefix)||request.starts_with(coverInspectPrefix)){
@@ -1071,8 +1101,15 @@ bool publishFastInput(const std::string& request,std::string& result){
             pose("native_body_source_chest",frame.nativeBodySourceChest);
             pose("native_body_source_head",frame.nativeBodySourceHead);
             pose("native_body_source_eye",frame.nativeBodySourceEye);
+            const auto& bt=frame.controllers.bodyTrackingStatus;
             out<<",\"player_posture\":"<<static_cast<unsigned>(frame.controllers.playerPosture)
                <<",\"full_body_requested\":"<<frame.controllers.fullBody
+               <<",\"body_tracking\":{\"enabled\":"<<bt.enabled<<",\"available\":"<<bt.available
+               <<",\"active\":"<<bt.active<<",\"simulated\":"<<bt.simulated
+               <<",\"state\":\""<<bodyTrackingStateName(bt.state)<<"\",\"fidelity\":"<<bt.fidelity
+               <<",\"confidence\":"<<bt.confidence<<",\"age_ms\":"<<bt.ageMs
+               <<",\"missing_joint_mask\":"<<unsigned(bt.missingJointMask)<<'}'
+               <<",\"arms_solved\":"<<frame.body.armsSolved
                <<",\"full_body\":{\"valid\":"<<frame.body.valid<<",\"spine_clamped\":"<<frame.body.spineClamped
                <<",\"mounted\":"<<frame.body.mounted
                <<",\"rejection\":"<<frame.body.rejection
@@ -1091,6 +1128,8 @@ bool publishFastInput(const std::string& request,std::string& result){
             pose("cinematic_base",frame.cinematicBasePose);
             pose("body_pelvis",frame.body.pelvis);pose("body_chest",frame.body.chest);
             pose("body_head",frame.body.head);pose("body_eye",frame.body.eye);
+            pose("left_shoulder",frame.body.shoulders[0]);pose("right_shoulder",frame.body.shoulders[1]);
+            pose("left_elbow",frame.body.elbows[0]);pose("right_elbow",frame.body.elbows[1]);
             pose("left_foot",frame.body.feet[0]);pose("right_foot",frame.body.feet[1]);
             pose("head_pose",frame.headPose);
             out<<",\"physical_floor_tracked\":"<<frame.controllers.physicalFloorTracked
@@ -1128,10 +1167,71 @@ bool publishFastInput(const std::string& request,std::string& result){
             pose("left_palm",frame.renderedPalms[0]);
             pose("left_grip",frame.controllers.hands[0].grip);
             pose("right_palm",frame.renderedPalms[1]);
+            out<<",\"pouch_held_id\":"<<(frame.carriedPouchItem?frame.carriedPouchItem->equipment:0);
+            out<<",\"pouch_hand\":"<<(frame.controllers.pouchGrip?static_cast<int>(frame.controllers.pouchGrip->hand):-1);
+            if(frame.controllers.manualReload){
+                const auto& reload=frame.controllers.reload;
+                auto clips=frame.controllers.fieldRounds;
+                if(frame.reloadRig&&frame.reloadRig->id.barrel){
+                    const auto slot=nativeCustomWeaponAssembly((frame.reloadRig->id.resource>>5)&0x7ffu);
+                    if(slot)clips[*slot%3]=frame.controllers.launcherRounds[*slot%3];
+                }
+                out<<",\"reload_visual_updates\":"<<frame.weaponRig.reloadVisualUpdates
+                   <<",\"reload_visual_stage\":"<<frame.weaponRig.reloadVisualStage;
+                out<<",\"reload_phase\":\""<<reloadPhaseName(reload.phase)<<"\",\"reload_touch\":"<<static_cast<int>(reload.touch)
+                   <<",\"reload_rounds\":["<<clips[0]<<','<<clips[1]<<','<<clips[2]<<']'
+                   <<",\"reload_stroke\":"<<reload.stroke<<",\"reload_slide\":"<<reload.slide;
+                if(const auto& rig=frame.reloadRig){
+                    const auto* gun=findReceiver(rig->id.receiver);
+                    const auto* ammo=findAmmo(rig->id.ammo);
+                    out<<",\"reload_model\":\""<<gun->name<<"\",\"reload_ammo\":\""<<ammo->path<<"\""
+                       <<",\"reload_action\":\""<<reloadActionName(rig->type)<<"\",\"reload_part\":"<<frame.weaponRig.reloadPart
+                       <<",\"reload_depth\":"<<rig->seatingDepth<<",\"reload_travel\":"<<rig->stroke
+                       <<",\"reload_dry\":"<<(frame.controllers.reload.dry?"true":"false")
+                       <<",\"reload_auto_refill\":"<<(rig->autoRefill?"true":"false")
+                       <<",\"reload_detached\":"<<(rig->hideAttached?"true":"false")
+                       <<",\"reload_seated_copy\":"<<(rig->seatedCopy?"true":"false");
+                    pose("reload_gun",rig->gun);pose("reload_well",rig->well);pose("reload_magazine",rig->magazine);
+                    pose("reload_grip",rig->spareGrip);pose("reload_tab",rig->tab);pose("reload_handle",rig->action);
+                    pose("reload_mouth",{rig->well.orientation,rig->well.position-rig->feedAxis*rig->seatingDepth});
+                    pose("reload_stop",rig->stop);
+                    if(rig->loose)pose("reload_loose",*rig->loose);
+                }
+            }
+            if(frame.binocularMount)pose("field_binocular",*frame.binocularMount);
+            if(frame.idroidMount)pose("field_idroid",*frame.idroidMount);
+            if(frame.sidearmHolster)pose("field_sidearm_holster",*frame.sidearmHolster);
+            if(frame.sidearmReceiver)pose("field_sidearm_mesh",*frame.sidearmReceiver);
+            if(frame.sidearmMagazine)pose("field_sidearm_magazine",*frame.sidearmMagazine);
+            if(frame.sidearmLight)pose("field_sidearm_light",*frame.sidearmLight);
+            if(frame.sidearmLightChannel)out<<",\"field_light_channel\":true";
+            if(frame.sidearmCode)out<<",\"field_sidearm_code\":"<<frame.sidearmCode
+                <<",\"field_sidearm_ammo_code\":"<<frame.sidearmAmmoCode;
+            out<<",\"field_sidearm_gripped\":"<<(frame.controllers.receiverPull&&frame.controllers.receiverPull->mount.holstered?"true":"false");
+            out<<",\"sortie_cargo_pockets\":"<<(frame.sortieCargoPockets?"true":"false");
+            if(frame.drawReference)pose("field_draw_reference",*frame.drawReference);
+            for(const auto& receiver:frame.mountedReceivers)if(receiver.model)
+                pose(("field_receiver_"+std::to_string(receiver.equipment)).c_str(),receiver.world);
+            for(size_t i=0;i<frame.pouchContents.size();++i)if(frame.pouchContents[i].equipment){
+                const auto key="pouch_"+std::to_string(i);
+                pose(key.c_str(),frame.pouchContents[i].world);
+                out<<",\""<<key<<"_id\":"<<frame.pouchContents[i].equipment;
+            }
             out<<",\"left_index_tip_tracked\":"<<frame.controllers.hands[0].indexTipTracked
                <<",\"right_index_tip_tracked\":"<<frame.controllers.hands[1].indexTipTracked;
             pose("left_index_tip_local",Pose{{},frame.controllers.hands[0].indexTip});
             pose("right_index_tip_local",Pose{{},frame.controllers.hands[1].indexTip});
+            if(frame.wristPanelTracked){
+                const auto arm=trackingPoseFromNative(frame.nativePose,frame.headPose,frame.wristPanel);
+                pose("left_forearm_panel_local",arm);
+                const auto& kit=frame.controllers.wristKit;
+                out<<",\"field_kit_page\":"<<int(kit.page)<<",\"field_kit_focus\":"<<int(kit.focus);
+                if(kit.page!=KitPage::hidden){
+                    pose("field_kit_local",kitPanel(kit.page,arm,frame.headPose).pose);
+                    out<<",\"field_kit_settings\":["<<int(kit.settings.holsters)<<','<<kit.settings.reload
+                       <<','<<int(kit.settings.throwing)<<"],\"field_kit_pending\":"<<int(kit.pending);
+                }
+            }
             pose("right_grip",frame.controllers.hands[1].grip);
             pose("idroid_device",frame.idroidDevice);
             if(frame.rocketArmGuidance)pose("rocket_arm_camera",frame.rocketArmCamera);
@@ -1144,6 +1244,7 @@ bool publishFastInput(const std::string& request,std::string& result){
             pose("mounted_left_grip",frame.mountedWeaponGrips[0]);
             pose("mounted_right_grip",frame.mountedWeaponGrips[1]);
             out<<",\"mounted_weapon_tracked\":"<<frame.mountedWeaponTracked
+               <<",\"native_player_action\":"<<frame.controllers.nativeActionId
                <<",\"mounted_weapon_hands\":"<<unsigned(frame.mountedWeaponHands)
                <<",\"mounted_weapon_action\":"<<frame.mountedWeaponAction
                <<",\"mounted_weapon_axes\":["<<frame.mountedWeaponAxes[0]<<','<<frame.mountedWeaponAxes[1]<<']';
@@ -1275,6 +1376,108 @@ void drainFastActions(void* state){
         log("Native fast action completed id="+std::to_string(request.id)+" queue_ms="+std::to_string(queued)+" exec_us="+std::to_string(execution));
     }
 }
+void observeFieldLoadout(void* state,uint64_t now){
+    static uint64_t sampled{};
+    if(now>=sampled&&now-sampled<200)return;
+    sampled=now;
+    const auto camera=headCamera().status();
+    FieldLoadout snapshot{};
+    if(camera.active&&!camera.suspended&&!camera.nativeMenuOpen&&camera.sourcePlayerOwner){
+        constexpr std::string_view script=R"(
+            if not TppSequence.IsMissionPrepareFinished() or vars.missionCode==10010
+                or TppMission.IsHelicopterSpace(vars.missionCode) or gvars.ini_isTitleMode
+                or not TppSequence.GetCurrentSequenceName():match('^Seq_Game_') then return '' end
+            local s=TppDefine.WEAPONSLOT
+            local slots={vars.weapons[s.PRIMARY_HIP],vars.weapons[s.PRIMARY_BACK],vars.weapons[s.SECONDARY]}
+            for _,inventory in ipairs({vars.supportWeapons,vars.items}) do
+                for i=0,7 do local id=inventory[i]; slots[#slots+1]=id==TppEquip.EQP_None and 0 or id end
+            end
+            if #slots~=19 then return '' end
+            -- Optional per-slot telemetry. A missing count must never discard
+            -- a valid assignment or be mistaken for a dry gun.
+            for _,slot in ipairs({s.PRIMARY_HIP,s.PRIMARY_BACK,s.SECONDARY}) do
+                local ok,n=pcall(function() return vars.ammoInWeapons[slot] end)
+                slots[#slots+1]=(ok and type(n)=='number' and n>=0 and n<65535 and n%1==0) and n or 65535
+            end
+            local ok,sub=pcall(function() return vars.currentSupportWeaponIndex end)
+            slots[#slots+1]=(ok and type(sub)=='number' and sub>=0 and sub<8 and sub%1==0) and sub or 8
+            -- Standalone launchers have one feed. Respect the game's actual
+            -- channel, even when both counters currently happen to be zero.
+            for i,slot in ipairs({s.PRIMARY_HIP,s.PRIMARY_BACK,s.SECONDARY}) do
+                local readable,n=pcall(function()
+                    if slots[i]<871 or slots[i]>876 then return end
+                    local id,cap,_,other,capSub=TppEquip.GetAmmoInfo(slots[i])
+                    local first=id and id~=TppEquip.BL_None and type(cap)=='number' and cap>0
+                    local second=other and other~=TppEquip.BL_None and type(capSub)=='number' and capSub>0
+                    if first and not second then return vars.ammoInWeapons[slot] end
+                    if second and not first then return vars.ammoSubInWeapons[slot] end
+                end)
+                slots[#slots+1]=(readable and type(n)=='number' and n>=0 and n<65535 and n%1==0) and n or 65535
+            end
+            return table.concat(slots,',')
+        )";
+        const int top=getTop(state);
+        int status=load(state,script.data(),script.size(),"@mgs5vr-field-loadout");
+        if(!status)status=original(state,0,1,0);
+        size_t length{};
+        const char* data=status?nullptr:getString(state,-1,&length);
+        std::array<unsigned,26> slots{};
+        bool parsed=data&&length;
+        const char* cursor=data;
+        for(size_t i=0;parsed&&i<slots.size();++i){
+            const auto [next,error]=std::from_chars(cursor,data+length,slots[i]);
+            parsed=error==std::errc{}&&(i+1==slots.size()?next==data+length:next<data+length&&*next==',');
+            if(parsed&&i+1<slots.size())cursor=next+1;
+        }
+        if(parsed){
+            std::copy_n(slots.begin(),3,snapshot.weapons.begin());
+            std::copy_n(slots.begin()+3,16,snapshot.pockets.begin());
+            for(size_t i=0;i<3;++i)if(slots[i+19]<65535)snapshot.rounds[i]=static_cast<int>(slots[i+19]);
+            if(slots[22]<8)snapshot.currentSupport=static_cast<int>(slots[22]);
+            for(size_t i=0;i<3;++i)if(slots[i+23]<65535)snapshot.launcherRounds[i]=static_cast<int>(slots[i+23]);
+            snapshot.owner=camera.sourcePlayerOwner;snapshot.activation=camera.activation;snapshot.time=now;
+        }
+        setTop(state,top);
+    }
+    publishFieldLoadout(snapshot);
+}
+void consumeBodyDraw(void* state){
+    const auto draw=takeBodyDraw();
+    if(!draw)return;
+    const auto camera=headCamera().status();
+    if(!camera.active||camera.suspended||camera.nativeMenuOpen||nativeGamepadActive()
+       ||camera.sourcePlayerOwner!=draw->owner||camera.activation!=draw->activation
+       ||steadyMilliseconds()-draw->time>300||nativeLoadingTipsOpen()||nativeScriptedDemoActive())return;
+    constexpr std::array slotNames{"PRIMARY_1","PRIMARY_2","SECONDARY","SUPPORT","ITEM"};
+    constexpr std::array inventorySlots{"PRIMARY_HIP","PRIMARY_BACK","SECONDARY"};
+    const auto index=static_cast<size_t>(draw->slot);
+    const auto script=std::string("local expected=")+std::to_string(draw->expectedEquipment)
+        +" local chosen="+std::to_string(draw->subIndex)
+        +" local inventorySlot="+(index<inventorySlots.size()?std::string("TppDefine.WEAPONSLOT.")+inventorySlots[index]:"nil")
+        +" local slot=PlayerSlotType."+slotNames.at(index)+R"(
+        if not PlayerInfo.AndCheckStatus{PlayerStatus.NORMAL_ACTION} then return 'restricted' end
+        local sub=0
+        local id
+        if slot==PlayerSlotType.SUPPORT or slot==PlayerSlotType.ITEM then
+            sub=chosen
+            if sub==-1 and slot==PlayerSlotType.SUPPORT then sub=vars.currentSupportWeaponIndex end
+            if type(sub)~='number' or sub<0 or sub>7 then return 'empty' end
+            if slot==PlayerSlotType.SUPPORT then id=vars.supportWeapons[sub] else id=vars.items[sub] end
+        else
+            id=vars.weapons[inventorySlot]
+        end
+        if type(id)~='number' or id<=0 or id==TppEquip.EQP_None then return 'empty' end
+        if expected~=0 and expected~=id then return 'loadout changed' end
+        Player.SetCurrentSlot{slotType=slot,subIndex=sub}
+        return 'requested'
+    )";
+    const int top=getTop(state);
+    int status=load(state,script.data(),script.size(),"@mgs5vr-body-draw");
+    if(!status)status=original(state,0,1,0);
+    size_t length{};const char* value=getString(state,-1,&length);
+    log("Body draw slot "+std::to_string(static_cast<int>(draw->slot))+" "+(value?std::string(value,length):"unavailable"));
+    setTop(state,top);
+}
 void pump(void* state){
     pumpNativeTextInput();
     drainFastActions(state);
@@ -1288,6 +1491,8 @@ void pump(void* state){
     if(!lock.owns_lock()||now-checkedAt<100)return;
     checkedAt=now;
     if(luaReady(state)){
+        if(controllerRigEnabled())observeFieldLoadout(state,steadyMilliseconds());
+        consumeBodyDraw(state);
         const auto request=cameraFreezeRequest();
         const auto leaseNow=steadyMilliseconds();
         const auto camera=headCamera().status();
@@ -1541,8 +1746,10 @@ void pump(void* state){
         if(handheldIdroid){
             constexpr std::string_view ownerScript=
                 "if type(TppMission)=='table' and type(TppMission.IsHelicopterSpace)=='function' "
-                "and type(vars.missionCode)=='number' then return "
-                "TppMission.IsHelicopterSpace(vars.missionCode) and 'cabin' or 'field' end return 'unavailable'";
+                "and type(vars)=='table' and type(vars.missionCode)=='number' then "
+                "local cabin=TppMission.IsHelicopterSpace(vars.missionCode); "
+                "if cabin==true or cabin==1 then return 'cabin' end "
+                "if cabin==false or cabin==0 then return 'field' end end return 'unavailable'";
             int ownerStatus=load(state,ownerScript.data(),ownerScript.size(),"@mgs5vr-idroid-pad-owner");
             if(!ownerStatus)ownerStatus=original(state,0,1,0);
             size_t length{};const auto* owner=getString(state,-1,&length);
@@ -1624,12 +1831,12 @@ void pump(void* state){
         else if(nativePauseMenuOpen())accFobGuideHelpSeen=true;
         if(nativeCabinPlay()&&nativeIdroidOpen()
            &&!nativePauseMenuOpen()&&accFobGuideHelpSeen&&guideMode&&*guideMode==10&&haveGuideRestrictionLease()){
-            constexpr std::string_view guideScript=
-                "if TppMission.IsHelicopterSpace(vars.missionCode) and TppSequence.GetCurrentSequenceName()=='Seq_Game_MainGame' "
-                "and gvars.trm_fobTutorialState==127 and not mvars.heliSpace_nowMissionListGuidance "
-                "and type(TppUiCommand.SetTutorialMode)=='function' and not TppUiCommand.IsShowPopup() then "
-                "TppUiCommand.SetTutorialMode(false); return 'released' end return 'active guide'";
+            static const auto guideScript=stowScript("guide",true,true);
+            const auto guideTerminal=cabinStowTerminal();
             int guideStatus=load(state,guideScript.data(),guideScript.size(),"@mgs5vr-acc-completed-guide");
+            if(!guideStatus&&(!guideTerminal||!guideTerminal->open||guideTerminal->closing
+               ||!nativeCabinPlay()||nativePauseMenuOpen()||nativeIdroidTutorialMode()!=guideMode
+               ||!haveGuideRestrictionLease()||cabinStowTerminal()!=guideTerminal))guideStatus=-1;
             if(!guideStatus)guideStatus=original(state,0,1,0);
             size_t length{};const auto* result=getString(state,-1,&length);
             if(!guideStatus&&result&&length==8&&std::memcmp(result,"released",8)==0){
@@ -1641,20 +1848,21 @@ void pump(void* state){
         }
         const bool heldBackClose=takeNativeIdroidClose();
         const auto tutorialMode=nativeIdroidTutorialMode();
-        const auto recovery=nativeIdroidRecoveryForTutorialMode(tutorialMode);
+        const auto closing=nativeIdroidOpen()?nativeIdroidClosingState():std::nullopt;
+        const auto recovery=nativeIdroidStowRecovery(tutorialMode,closing);
         // Native root Back and held Back share the ordinary ACC close
         // lifecycle. Its player must leave SUBJECT before terminal Stop;
         // hiding the terminal first leaves the next Menu tap exiting that
         // player action instead of opening the device.
-        const bool cabinClose=nativeCabinPlay()&&nativeIdroidOpen()&&nativeIdroidClosing()
+        const bool cabinClose=nativeCabinPlay()&&closing==true
             &&recovery==NativeIdroidRecovery::ordinary&&!nativePauseMenuOpen();
-        const bool uiOnlyClose=handheldIdroidOwned()&&nativeIdroidOpen()&&nativeIdroidClosing()
+        const bool uiOnlyClose=handheldIdroidOwned()&&closing==true
             &&recovery!=NativeIdroidRecovery::refuse&&!nativePauseMenuOpen();
         if((heldBackClose||cabinClose||uiOnlyClose)&&recovery!=NativeIdroidRecovery::refuse&&!nativePauseMenuOpen()){
             const bool cabinLifecycle=nativeCabinPlay()&&!handheldIdroidOwned()
                 &&recovery==NativeIdroidRecovery::ordinary;
             const auto player=cabinLifecycle?cabinStowPlayer():std::optional<CabinStowPlayer>{};
-            const auto terminal=cabinLifecycle?cabinStowTerminal():std::optional<CabinStowTerminal>{};
+            const auto terminal=cabinStowTerminal();
             const auto subject=player?cabinStowSubject(*player):std::optional<bool>{};
             const auto cabinAction=cabinLifecycle?nativeCabinIdroidStow(true,false,tutorialMode,
                 terminal&&terminal->open,terminal?std::optional<bool>{terminal->closing}:std::nullopt,
@@ -1684,49 +1892,37 @@ void pump(void* state){
                 // resets its mode; the pump can release only its resulting Help.
                 const auto requestedHelpOwner=(heldBackClose||uiOnlyClose)
                     ?captureNativeIdroidStowHelpOwner():0;
-                const std::string closeFunction=immediateStop?"StopMbDvcTerminal":"CloseMbDvcTerminal";
-                const std::string closeScript=
-                    "if type(TppUiCommand)=='table' and type(TppUiCommand.IsMbDvcTerminalOpened)=='function' "
-                    "and type(TppUiCommand."+closeFunction+")== 'function' and TppUiCommand.IsMbDvcTerminalOpened() "
-                    "and type(TppUiCommand.IsShowPopup)=='function' and not TppUiCommand.IsShowPopup() then local completedGuide=false; "
-                    +(cabinLifecycle?cabinStowPlayerGuard(*player)
-                        +std::string(immediateStop?"if subject then return 'waiting player owner' end ":""):std::string{})
-                    +std::string(cabinClose&&!cabinLifecycle
-                        ?"if not (TppMission.IsHelicopterSpace(vars.missionCode) and TppSequence.GetCurrentSequenceName()=='Seq_Game_MainGame') then return 'different owner' end "
-                        :"")
-                    // Only the reproduced completed ACC guide permits clearing its
-                    // tutorial mode here. Other lessons retain progression; held
-                    // Back requests only the native terminal's stow operation.
-                    +std::string(heldBackClose&&nativeCabinPlay()&&tutorialMode&&*tutorialMode==10&&haveGuideRestrictionLease()
-                        ?"if TppMission.IsHelicopterSpace(vars.missionCode) and TppSequence.GetCurrentSequenceName()=='Seq_Game_MainGame' "
-                         "and gvars.trm_fobTutorialState==127 and not mvars.heliSpace_nowMissionListGuidance "
-                         "and type(TppUiCommand.SetTutorialMode)=='function' then TppUiCommand.SetTutorialMode(false); completedGuide=true end "
-                        :"")
-                    +"TppUiCommand."+closeFunction+"(); return completedGuide and 'completed guide closed' or 'requested' end return 'already closed or overlay'";
+                const bool completedGuideEligible=heldBackClose&&nativeCabinPlay()
+                    &&tutorialMode==10u&&haveGuideRestrictionLease();
+                const auto closeScript=stowScript(immediateStop?"stop":"close",
+                    cabinClose||cabinLifecycle,completedGuideEligible,player);
                 int closeStatus=load(state,closeScript.data(),closeScript.size(),"@mgs5vr-idroid-back-recovery");
                 // Loading the chunk must not turn an earlier owner/status sample
                 // into authority over a replacement player or terminal. The Lua
                 // transaction also rechecks the exact local index and SUBJECT.
+                if(!closeStatus&&(!terminal||!terminal->open||terminal->closing!=closing
+                   ||nativePauseMenuOpen()||nativeIdroidTutorialMode()!=tutorialMode
+                   ||(completedGuideEligible&&!haveGuideRestrictionLease())
+                   ||cabinStowTerminal()!=terminal))closeStatus=-1;
                 if(!closeStatus&&cabinLifecycle){
                     const auto currentPlayer=cabinStowPlayer();
-                    const auto currentTerminal=cabinStowTerminal();
                     const auto currentSubject=currentPlayer?cabinStowSubject(*currentPlayer):std::optional<bool>{};
-                    if(nativePauseMenuOpen()||currentPlayer!=player||currentTerminal!=terminal
+                    if(currentPlayer!=player
                        ||nativeCabinIdroidStow(nativeCabinPlay(),handheldIdroidOwned(),nativeIdroidTutorialMode(),
-                           currentTerminal&&currentTerminal->open,
-                           currentTerminal?std::optional<bool>{currentTerminal->closing}:std::nullopt,
-                           heldBackClose,currentPlayer.has_value(),currentSubject)!=cabinAction)
+                           terminal->open,terminal->closing,heldBackClose,currentPlayer.has_value(),currentSubject)!=cabinAction)
                         closeStatus=-1;
                 }
                 if(!closeStatus)closeStatus=original(state,0,1,0);
                 size_t length{};const auto* result=getString(state,-1,&length);
-                constexpr std::string_view completedGuide="completed guide closed";
-                if(!closeStatus&&result&&length==completedGuide.size()&&std::memcmp(result,completedGuide.data(),length)==0){
+                const auto reply=result?std::string_view{result,length}:std::string_view{};
+                const auto outcome=nativeIdroidStowResult(closeStatus,reply,completedGuideEligible);
+                if(outcome==NativeIdroidStowResult::completedGuide){
                     const auto restored=restoreCompletedGuideRestrictions();
                     log(std::string("Requested ACC recovery: native tutorial pause released=")+(releaseNativeIdroidTutorialPause()?"1":"0")
                         +"; prior menu restrictions restored="+(restored?"1":"0"));
                 }
-                if(!closeStatus&&heldBackClose&&!immediateStop&&!cabinLifecycle&&nativeIdroidClosing()){
+                if(outcome==NativeIdroidStowResult::requested&&heldBackClose&&!immediateStop
+                        &&!cabinLifecycle&&nativeIdroidClosingState()==true){
                     // Deliberate stow must run the native player task even while
                     // a lesson has paused the field. Release only the verified
                     // tutorial object's own pause handle, retaining its mode,
@@ -1735,10 +1931,11 @@ void pump(void* state){
                         +(releaseNativeIdroidTutorialPause(true)?"1":"0")
                         +"; post-close Help owner captured="+(requestedHelpOwner?"1":"0"));
                 }
-                if(!closeStatus&&requestedHelpOwner){
+                if(outcome!=NativeIdroidStowResult::refused&&requestedHelpOwner){
                     std::lock_guard stowGuard(stowHelpMutex);stowHelpLease.begin(requestedHelpOwner,now);
                 }
-                if(!closeStatus&&heldBackClose&&nativeIdroidRecoveryForTutorialMode(nativeIdroidTutorialMode())==NativeIdroidRecovery::ordinary){
+                if(outcome==NativeIdroidStowResult::requested&&heldBackClose
+                        &&nativeIdroidRecoveryForTutorialMode(nativeIdroidTutorialMode())==NativeIdroidRecovery::ordinary){
                     // Restore only entry disables captured before this lesson
                     // borrowed them. An independent later disable remains owned
                     // by the game, and no completion/save variable is changed.
@@ -1796,8 +1993,11 @@ void pump(void* state){
             ?uint64_t(presentationValue[presentationLength-1]-'0')+1:0;
         const bool titleActive=titleCabinActive||hospitalTitleMenuActive||openingDemoActive||openingLookActive||scriptedDemoTitleActive||scriptedLookTitleActive||(!presentationStatus&&presentationValue&&presentationLength==5
             &&std::memcmp(presentationValue,"title",5)==0);
-        const bool cabinActive=!presentationStatus&&presentationValue&&presentationLength==5
-            &&std::memcmp(presentationValue,"cabin",5)==0;
+        const auto cabinTag=!presentationStatus&&presentationValue
+            ?std::string_view(presentationValue,presentationLength):std::string_view{};
+        const auto cabin=cabinTag=="cabin"?NativeCabin::occupied:
+            cabinTag=="cabin-departing"?NativeCabin::departing:NativeCabin::inactive;
+        const bool cabinActive=cabin!=NativeCabin::inactive;
         const bool cabinTransit=!presentationStatus&&presentationValue&&presentationLength==12
             &&std::memcmp(presentationValue,"cabin-flight",12)==0;
         const bool profileMenuActive=!presentationStatus&&presentationValue&&presentationLength==12
@@ -1810,7 +2010,7 @@ void pump(void* state){
         publishNativeAvatarEdit(avatarEditorActive);
         const bool knownDemoPresentation=hospitalTitleMenuActive||scriptedLookActive||scriptedDemoActive||staleDemoCandidate
             ||(presentationValue&&((presentationLength==5&&std::memcmp(presentationValue,"title",5)==0)
-                ||(presentationLength==5&&std::memcmp(presentationValue,"cabin",5)==0)
+                ||cabinActive
                 ||(presentationLength==6&&std::memcmp(presentationValue,"closed",6)==0)
                 ||avatarEditorActive||titleCabinActive||sceneMenuActive||cabinTransit));
         // A failed or malformed Lua query is not a negative demo signal. Keep
@@ -1824,7 +2024,7 @@ void pump(void* state){
         publishNativeHospitalTitleMenu(hospitalTitleMenuActive);
         publishNativeOpeningCinematic(openingDemoActive||openingLookActive);
         publishNativeTitleCabinMode(titleCabinActive);
-        publishNativeCabinPlay(cabinActive);
+        publishNativeCabinPlay(cabin);
         publishNativeCabinTransit(cabinTransit);
         publishNativeSceneMenu(sceneMenuActive);
         publishNativeSceneCanvas(nativeCanvasActive);

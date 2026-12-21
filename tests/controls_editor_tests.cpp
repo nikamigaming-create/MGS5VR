@@ -1,4 +1,5 @@
 #include "mgs5vr/controls_editor.hpp"
+#include "mgs5vr/body_draw.hpp"
 #include <algorithm>
 #include <fstream>
 #include <iostream>
@@ -15,6 +16,57 @@ int main(){try{
     const auto temp=std::filesystem::temp_directory_path()/"mgs5vr-controls-editor-test.ini";
     std::filesystem::remove(temp);std::filesystem::remove(temp.wstring()+L".vr-backup");
     {std::ofstream file(temp,std::ios::binary);file<<original;}
+    {
+        ControlBindings swapped;
+        std::istringstream axes("[axes]\nmove=right_stick\nturn=left_stick\n");
+        check(swapped.load(axes).empty(),"Cabin axis remap fixture was rejected");
+        ControlsEditor cabin;
+        const std::array<Pose,2> aim{};
+        const std::array<bool,2> trackedHands{true,true};
+        for(const auto mode:{ControlsMode::acc,ControlsMode::title,ControlsMode::menus,ControlsMode::field}){
+            cabin.open({},mode,swapped,temp,1);
+            const auto& rows=cabin.frame().rows;
+            const auto countAxis=[&](std::string_view name){
+                return std::count_if(rows.begin(),rows.end(),[&](const auto& r){
+                    return r.axis&&r.action==name&&r.label==swapped.label(name);
+                });
+            };
+            const auto hasAction=[&](std::string_view name){
+                return std::any_of(rows.begin(),rows.end(),[&](const auto& r){return !r.axis&&r.action==name;});
+            };
+            const int movement=mode==ControlsMode::menus?0:1;
+            const bool navigation=mode==ControlsMode::title||mode==ControlsMode::menus;
+            const bool field=mode==ControlsMode::field;
+            check(countAxis("axes.move")==movement&&countAxis("axes.turn")==movement,
+                "The cabin editor lost or duplicated the player's movement controls");
+            check(countAxis("axes.menu")==int(navigation)&&countAxis("axes.map")==int(navigation),
+                "The cabin editor changed native panel navigation");
+            check(hasAction("system.idroid")&&hasAction("menus.confirm")==navigation,
+                "The editor lost the cabin panel toggle or native confirm button");
+            check(hasAction("turn.left")==field&&hasAction("turn.right")==field,
+                "On-foot snap buttons appeared in the cabin or disappeared from the field");
+            if(mode!=ControlsMode::acc&&mode!=ControlsMode::title)continue;
+            const auto row=std::find_if(rows.begin(),rows.end(),[](const auto& r){return r.action=="axes.move";});
+            const size_t index=static_cast<size_t>(row-rows.begin());
+            for(size_t page=0;page<index/11;++page)cabin.command(105,swapped);
+            cabin.command(static_cast<int>(index%11),swapped);
+            check(cabin.frame().binding=="right_stick","Cabin movement did not show its effective axis");
+            PhysicalControls stick{};stick.rightStick[1]=1;
+            cabin.update(stick,aim,trackedHands,mode,swapped,1,1);
+            check(cabin.frame().matched,"The remapped cabin stick did not light up its binding");
+            cabin.command(106,swapped);
+            cabin.update({},aim,trackedHands,mode,swapped,2,1);
+            check(cabin.frame().status.find("stick")!=std::string::npos,"Axis recording asked for a button");
+            stick={};stick.leftStick[0]=1;
+            cabin.update(stick,aim,trackedHands,mode,swapped,3,1);
+            check(!cabin.frame().matched,"Unassigned stick matched cabin movement");
+            cabin.update({},aim,trackedHands,mode,swapped,4,1);
+            check(cabin.frame().validProposal&&cabin.frame().proposed=="left_stick",
+                "Cabin movement could not record an axis replacement");
+            cabin.command(112,swapped);
+            check(cabin.frame().binding=="right_stick","Cancel changed the player's cabin axis");
+        }
+    }
     ControlsEditor editor;editor.open({},ControlsMode::acc,bindings,temp,1);
     const auto selected=std::find_if(editor.frame().rows.begin(),editor.frame().rows.end(),[](const auto& r){return r.action=="gameplay.equip_binoculars";});
     check(selected!=editor.frame().rows.end(),"ACC omitted its physical binocular equip action");
@@ -100,7 +152,7 @@ int main(){try{
     const auto personalCurl=bindings.setting("settings.hand_rest_curl_percent");
     editor.open({},ControlsMode::driving,bindings,temp,3);editor.command(117,bindings);
     const auto& gear=editor.frame().rows;
-    for(const auto name:{"settings.full_body","settings.eyepatch"})
+    for(const auto name:{"settings.full_body","settings.body_tracking","settings.eyepatch"})
         check(std::any_of(gear.begin(),gear.begin()+11,[&](const auto& row){return row.action==name;}),"Visibility toggle is not on the first Gear page");
     uint64_t tick=1000;
     for(const auto& definition:settingDefinitions()){
@@ -122,5 +174,26 @@ int main(){try{
         }
     }
     std::filesystem::remove(temp);std::filesystem::remove(temp.wstring()+L".vr-backup");
-    std::cout<<"Capture release, two-hand chords, context filtering, confirmed save, external-edit protection and close handoff passed\n";return 0;
+    {
+        const auto teaching=replaceControlBinding(original,"settings.teach_draw_position","3");
+        {std::ofstream file(temp,std::ios::binary);file<<teaching;}
+        ControlBindings profile;std::istringstream input(teaching);
+        check(profile.load(input).empty(),"Teaching configuration failed to load");
+        BodyDraw draws;draws.configure(profile);
+        const Vec3 point{.37f,-.32f,-.23f};
+        draws.update(true,false,point,1,1);
+        const auto capture=draws.update(true,true,point,1,1);
+        check(capture.teach==DrawSlot::sidearm&&!capture.draw,"Calibration equipped a weapon");
+        check(!draws.savePosition(*capture.teach,{.23f,-.53f,.03f},temp,error),"Overlapping positions were accepted");
+        check(draws.savePosition(*capture.teach,point,temp,error),"Taught position was not saved");
+        std::ifstream saved(temp);check(profile.load(saved).empty(),"Saved draw position could not be reloaded");
+        check(profile.setting("settings.draw_sidearm_x_cm")==37&&profile.setting("settings.draw_sidearm_y_cm")==-32
+              &&profile.setting("settings.draw_sidearm_z_cm")==-23&&profile.setting("settings.teach_draw_position")==0
+              &&profile.setting("settings.body_draw")==1,"Draw calibration did not persist across reload");
+        check(profile.bindingText("gameplay.equip_binoculars")=="hold(y + left_grip,300)","Teaching changed personal bindings");
+        draws.configure(profile);draws.update(true,false,point,1,1);draws.update(true,true,point,1,1);
+        check(draws.update(true,true,point+Vec3{0,0,-.1f},1,1).draw==DrawSlot::sidearm,"Reloaded slot could not be drawn");
+    }
+    std::filesystem::remove(temp);std::filesystem::remove(temp.wstring()+L".vr-backup");
+    std::cout<<"Controls editing and draw-position persistence passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

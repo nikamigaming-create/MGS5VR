@@ -182,13 +182,27 @@ return function(source)
   'unavailable demo APIs remain conservative inside ordinary game sequence names')
  for _,sequence in ipairs({'Seq_Game_MissionPreparationTop','Seq_Game_MissionPreparation_SelectItem',
   'Seq_Game_MissionPreparation_SelectSlot','Seq_Game_MissionPreparation_SelectDetail','Seq_Game_WeaponCustomize'}) do
-  check(evaluate({sequence=sequence,mission=40010,helicopter=true})=='cabin-menu',
-   'retail sortie and customization screens own VR menu input')
+  local expected=sequence=='Seq_Game_WeaponCustomize' and 'cabin-menu' or 'native-popup:sortie'
+  check(evaluate({sequence=sequence,mission=40010,helicopter=true})==expected,
+   'sortie equipment needs its full spatial preview while weapon customization retains the cabin menu')
+  check(evaluate({sequence=sequence,mission=40010,helicopter=1,title=0})==expected,
+   'numeric flags select the same sortie and customization owners')
+  check(evaluate({sequence=sequence,mission=40010,helicopter=true,activeDemo=true})=='scripted-demo',
+   'a native scene retains its authored view during preparation')
   check(evaluate({sequence=sequence,mission=10040,helicopter=false})=='closed',
    'a matching sequence outside helicopter space cannot create a sortie menu')
  end
- check(evaluate({sequence='Seq_Game_MissionPreparationEnd',mission=40010,helicopter=true})=='cabin',
-  'the sortie menu releases its ownership for deployment')
+ local departing={sequence='Seq_Game_MissionPreparationEnd',mission=40010,helicopter=true}
+ check(evaluate(departing)=='cabin-departing',
+  'deployment releases the menu but suppresses late cabin props through the fade')
+ departing.ui={IsShowBonusPopup=function() return true end}
+ check(evaluate(departing)=='native-popup:cabin-departing','a modal still owns its Confirm during departure')
+ departing.ui=nil
+ departing.activeDemo=true
+ check(evaluate(departing)=='scripted-demo','authored shots still own the camera during departure')
+ departing.activeDemo=false
+ departing.helicopter=false
+ check(evaluate(departing)=='closed','departure only applies inside helicopter space')
  check(evaluate({sequence='Seq_Game_MainGame',mission=10040,gameOver=true})=='game-over',
   'native game-over menu owns UI even while the mission retains its gameplay sequence')
  check(evaluate({sequence='Seq_Game_MainGame',mission=10040,gameOver=true,activeDemo=true})=='scripted-demo',

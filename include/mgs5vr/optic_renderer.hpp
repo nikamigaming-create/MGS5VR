@@ -5,18 +5,40 @@
 #include <vector>
 #include "core.hpp"
 #include "hud.hpp"
+#include "wrist_kit.hpp"
 
 struct ID3D11DeviceContext;
 struct ID3D11Texture2D;
 struct ID3D11PixelShader;
 
 namespace mgs5vr {
+struct EyeFrame;
+class PropLightScope {
+    const EyeFrame* prior_;
+public:
+    PropLightScope(ID3D11DeviceContext*,const EyeFrame&,const std::array<float,16>& view,bool indoors) noexcept;
+    ~PropLightScope();
+    PropLightScope(const PropLightScope&)=delete;
+    PropLightScope& operator=(const PropLightScope&)=delete;
+};
+struct PouchRenderList {
+    alignas(16) std::array<std::array<float,16>,16> worlds{};
+    alignas(16) std::array<std::array<float,16>,16> compartments{};
+    std::array<unsigned,16> equipment{};
+    alignas(16) std::array<float,16> holster{},sidearm{},sidearmMagazine{},sidearmLight{};
+    alignas(16) std::array<float,16> ammoDock{},looseAmmo{},parkedAmmo{};
+    uint64_t ammoCode{},sidearmCode{},sidearmAmmoCode{};
+    bool lightChannel{},hasLight{},hasHolster{},hasSidearm{},closedCompartments{},showLooseAmmo{},showParkedAmmo{},dry{};
+};
+void drawPouchContents(ID3D11DeviceContext*,const PouchRenderList&,
+    const std::array<float,16>& view,const std::array<float,16>& projection,const EyeFrame&) noexcept;
 struct OpticWaypoints;
 struct OpticNativeLightingSource;
-struct EyeFrame;
 struct CabinStudioFrame;
 struct EyeView;
 bool drawFirstPersonEyepatch(ID3D11DeviceContext*,Pose head,Pose rightEye,const EyeView&) noexcept;
+bool drawStowedIdroid(ID3D11DeviceContext*,const std::array<float,16>& world,
+    const std::array<float,16>& view,const std::array<float,16>& projection,const EyeFrame&) noexcept;
 
 // Native material insertion is legal only at the exact verified 4MT shader's
 // three-MRT/writable-depth head draw. The caller must independently prove its
@@ -79,21 +101,22 @@ bool drawIdroidGuidance(ID3D11DeviceContext*,const std::array<float,16>& world,
     const std::array<float,16>& view,const std::array<float,16>& projection,
     float width,float aspect,ID3D11Texture2D*,const EyeFrame&) noexcept;
 
-// Draw the owned title-opening props in the native cabin eye. The world array
-// is ordered radio/deck, then the six action tapes in openingTapeLabels order.
-// Each matrix must be the same native FOX world space used by the current eye
-// replay. `selection` is a tape index, or -1 when no tape is hovered.
-bool drawOpeningProps(ID3D11DeviceContext* context,
-    const std::array<std::array<float,16>,7>& worlds,
-    const std::array<float,16>& view,
-    const std::array<float,16>& projection,const std::array<float,16>& cabinWorld,
-    const EyeFrame& eye,float lidOpen,int selection=-1) noexcept;
+struct CabinBenchFrame;
+struct CabinDeckMatrices {
+    std::array<std::array<float,16>,6> tapes{};
+    std::array<float,16> slot{},eject{},play{};
+};
+bool drawOpeningProps(ID3D11DeviceContext*,const CabinBenchFrame&,const CabinDeckMatrices&,
+    const std::array<float,16>& view,const std::array<float,16>& projection,const EyeFrame&) noexcept;
 struct CabinStudioMatrices {
-    std::array<float,16> camera{},marker{},notes{};
+    bool showCamera{true};
+    std::array<float,16> camera{},finder{},marker{},notes{},padFace{},keyboard{};
+    std::array<std::array<float,16>,2> shutters{};
+    std::array<std::array<float,16>,2> placement{};
     std::vector<std::array<float,16>> papers;
     std::array<std::array<float,16>,44> keys{};
     std::array<std::array<float,16>,6> controls{};
-    std::array<float,16> cameraStatus{},paperConfirmation{};
+    std::array<float,16> cameraStatus{},paperConfirmation{},caption{};
 };
 bool drawCabinStudio(ID3D11DeviceContext*,const CabinStudioFrame&,const CabinStudioMatrices&,
     const std::array<float,16>& view,const std::array<float,16>& projection,
@@ -104,6 +127,9 @@ bool drawCabinStudio(ID3D11DeviceContext*,const CabinStudioFrame&,const CabinStu
 bool drawAccWristHint(ID3D11DeviceContext* context,
     const std::array<float,16>& world,const std::array<float,16>& view,
     const std::array<float,16>& projection,std::string_view idroidBinding) noexcept;
+bool drawWristKit(ID3D11DeviceContext*,const std::array<float,16>& world,
+    const std::array<float,16>& view,const std::array<float,16>& projection,const WristKitFrame&,
+    const EyeFrame&) noexcept;
 
 void stopPhysicalOpticRenderer() noexcept;
 

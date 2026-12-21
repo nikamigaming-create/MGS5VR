@@ -1,5 +1,278 @@
 # Field fixes — implementation and acceptance
 
+### TPP Field Kit and Support throws — 21 December 2026
+
+| Area | Change and observation | Still to check |
+| --- | --- | --- |
+| Wrist | The raised left forearm now has independent holster, reload, action and throw switches. The right fingertip must lift before another press. A missed skin sample during taps on `3d0615cd0ae9` could disarm the press. The follow-up holds the page for up to 55 ms between samples and uses each eye's depth for hand occlusion. No tap is sent without a new fingertip. | Repeated taps, wrist roll and depth on Link. |
+| Thigh | The low crouch now counts sideways lean towards the required horizontal spine length. The game showed less waist movement, but a leather sleeve could still cover the grip. Collar clearance now starts at a peripheral glance. An untracked shoulder can roll at the clavicle only where both eyes gain clearance and the wrist stays reachable. | Real body tracking, sightlines and clothing across outfits. |
+| Throw | A quick empty-magazine swing lost its pending release when a new Support slot published the camera before its skin. Keep the captured release for up to 100 ms without Ready or Fire and recheck hand, player, pocket and item. The same mismatch on `3d0615cd0ae9` led to one confirmed native release. Slow selection still works. | Other allowed Support types, underhand and overhand feel, tracking loss on hardware. |
+| Reload | The guide uses relative travel through the mouth, the actual opening on each fitted feed and the same moving handle the hand touches. The last shot left the AM MRS-71 dry through automatic refill until a complete stroke. No second reload input or extra round was observed. | See [weapon coverage](WEAPON_FIT_AUDIT.md). Verify each live assembly, custom attachments and native restrictions. |
+| Cabin | Both new photo files matched the finder in the workbench check. Three older pinned sheets referenced absent files. The follow-up shows a crossed camera and **PHOTO OFFLINE** until the file recovers. Captions and positions stay intact. | Check the indicator in the game and recovered images on Link. |
+
+### TPP field gear, magazine handling and cabin props — 21 December 2026
+
+Development `14b492060c1e` passed 63 local CTest groups and installer checks.
+Both TPP and GZ installations matched the checked DLL. Play remains unchanged.
+The [ledger](FREE_PLAY_ACCEPTANCE.json) records the builds separately.
+The real TPP checks used scripted motion through Meta XR Simulator.
+Physical Link, live body tracking, haptics and GZ gameplay remain open.
+
+| Area | Repair and observed scope | Next check |
+| --- | --- | --- |
+| Outfitter and body | The same three weapon IDs and sixteen Support and Item entries followed the selected loadout from preparation to free play. The field rig uses the current character and fitted body poses. The selected receiver and its accessories must match before a hidden part can be shown. Concealed positions use fitted VR mounts. Wrist menus and saved draws remain available. | Change outfit and attachment variants in the outfitter. Verify ordinary and crouched reach with physical tracking. A deep backward look with fixed simulated elbows can obscure the handgun behind the jacket. |
+| Sidearm and pockets | The HG10 with FL01 uses a channel for the rail light and extended magazine. All 15 occupied items were drawn, turned and returned. On `7635c91dd08b` both eyes showed fingers through item 422. On `0f753a04f79c` they closed around its handle instead. PT04 and PT06 have separate measured bar contacts. They have geometry checks only. | Check the other support variants in game. Verify fast catches and missed grabs at normal speed. |
+| [Manual reload](CONTROLS.md#manual-reloading-in-the-phantom-pain) | Left Grip moves the tab or picks up the spare. The left trigger or Grip can cycle the action. The magazine follows the wrist and socket through the native animation, fixing a second removal on AR01. On the installed build AR01, SR00 and HG10 gained one loaded round each. Their totals stayed at 280, 42 and 297. | Test empty and partially loaded weapons on Link. MGSV owns ammunition and timing. There is no independent round inventory or persistent dropped magazine. |
+| Last shot | On `1f0c29bae636` the SR00 automatically refilled to eight, bypassing the gesture. A last shot now marks the matching detachable assembly and stripes its pouch. The grip stays on the rifle. Firing stays blocked after a redraw until the player completes a reload or uses the shortcut. A native refill requires no extra reload request. In mode 1 the early press left eight loaded. Chambering cleared the block and three shots took it to five. Left Grip + B then topped it up to nine. | Try other receivers, an exhausted reserve and a weapon swap on Link. The automatic count change can precede the gesture. |
+| Sortie fade | The deck and camera remained bright over black during the transition out of the outfitter on `1f0c29bae636`. Cabin ownership now continues through MissionPreparationEnd with prop input and drawing off. The left frame was black with no labels. The capture guard stopped at that frame. The separate loading and disembark checks passed. | Check the exact fade in the right eye and repeat the complete transition on Link. |
+| Lighting and sleeves | Scene color from the game drives shared exposure for both eyes. Loose parts previously looked too bright in dark scenes. The jacket also showed a pale disk at the elbow in the arms-only cabin. Its two verified near sleeve meshes now use individual 12 mm recessed linings and continuous UVs over darker areas of the native material. Other materials retain their prior mapping. | Compare both eyes between cabin shade and field daylight. Verify the outer sleeve and the left cuff while the arm is raised. Lower detail can retain flat caps. |
+| [Cabin workbench](CABIN_STUDIO.md) | Keep both the optional physical deck and the standard panel. The camera settles clear of the door. A presented tape keeps its pickup priority. The shot comes from the lens. Both hand grips, a physical shutter, ejection, marker strokes, prints and notes were exercised. A physical Continue reached the ACC. | Check the reach, touch feedback and comfort of consecutive grabs on Link. Confirm ordinary iDroid reopening after leaving the cabin. |
+
+The C++ simulation used 2,349 poses, 25 owned sidearm receivers and 1,695
+reload paths across 113 receiver/feed pairings. Only three receiver assemblies
+had live socket measurements in this run. The remaining synthetic placements
+exercise coordinate transforms. See the [fit contract](BODY_GEAR_PLAN.md).
+A simulator pass does not clear any of the five release gates.
+
+### Cabin 3D space, cassette tapes and body/cabin equipment — 19 December 2026
+
+Checked development `30b7bd0d6ae5` passed all 63 CTest groups (12,235
+contract checks) and PowerShell installer checks, and is deployed to
+both TPP and GZ. Physical Quest Link and both-eye live verification
+remain open.
+
+| Area | Verified defect and change | Remaining check |
+| --- | --- | --- |
+| Cabin 3D space | ACC/fallback Title initialized `OpeningSelector::origin_` from raw 6-DOF HMD pose (tilting gravity, floor and seat heights); `CabinStudio` rendered via previous-frame `roomTracking` (jumping on snap turns and swimming while walking); Recenter/OpenXR rebase wiped cabin walk and reset all 6 cassettes; `frontEndOrigin_` stayed stale after cutscenes/menus; `snapYaw` persisted across loading and `cabinTransit`; physical leaning bypassed cabin hull bounds while Pause/iDroid was open; `containCabinProp` lacked ceiling bounds and `CabinProps::step` tested cassette top against side surfaces. Fixed via upright origins, world-anchored studio room/camera rendering, separate `cabinSceneGeneration`, rising-edge `frontEndOrigin_` refresh, transition `snapYaw` clears, menu-open lean sweeps, ceiling clamp, and bottom-edge support checks. | Verify Title Cabin and ACC walking, snap/smooth turns, recenter, pinned wall prints, and seated-to-standing reach in both eyes on wired Quest Link. |
+| Cassette tapes | Carrier guidance funnel was inverted onto the wall side (`+Z`) and rejected Side-B (`normal.z < 0`); `clearWrist` 5.5 cm ground push held left-hand aisle insertion short of the carrier; `indexTip` used the DIP joint instead of fingertip pad and trigger Eject was disabled whenever `indexTipTracked` was true; mid-insertion Eject snapped `lidOpen` to 0; grabbing a `presented` tape immediately re-trapped it in `guiding`; 1-frame `contact.atLatch` lag dropped quick releases; `OpeningSelector` stalled 5 s on a missed D-pad pulse and `openingFocus.ready` flickers wiped title cabin bounds/rig. Fixed across `cabin_props.cpp`, `opening_selector.cpp`, `controller_rig.cpp`, and `xr_runtime.cpp`. | Test both hands (including left-hand aisle reach), Side-A/Side-B insertion, fingertip and trigger Eject, and title action routing in live TPP. |
+| Body & cabin equipment | Left-hand Item pouch grip OR'd into right-hand `ownsGrip`, disarming weapons and blocking holsters/throws; `PouchDraw` and `updateCabinGear` defeated `GearContact`'s 1-second grace window; all 16 pouches were gated on unused `SKL_620_ITEM_SIM`; arms-only mode lacked a hip-anchored field camera holster; grabbing an already-selected stowed weapon immediately cancelled `receiverPull`; right-hand `cancelBodyDraw()` dropped left-hand Item equips; non-`hg10` stowed sidearms lost thigh-holster contact; chest-drawn binoculars stowed on iDroid open or >500 ms loadout gaps; studio-squeeze suppression used 6.5 cm instead of 13 cm/8.5 cm radii; Cabin Studio keyboard lingered after dropping/pinning paper and hovered invisible keys during `confirmPaper`; GZ wrist equipment picker never updated `pickerDrawTime` and GZ camera FREEZE soft-locked input. All repaired; unmapped rare TPP pouch IDs in `pouch_models.hpp` and full GZ body-holster/pouch parity remain open. | Verify TPP right/left pouches, holsters, sidearms, arms-only hip camera, chest binoculars with iDroid, and GZ wrist equipment picker in live play. |
+
+### GZ return from the map and TPP cuff check — 19 December 2026
+
+On `090e169210cb`, the first TPP FOB notice refreshed both the articulated
+hand and the matching rigid cuff. The completed notice released its pause
+and restored the prior restrictions. The hand and screen moved together
+after reopening. A transition separated the two eye captures during the
+first notice. The unfinished tutorial path and physical fit remain open.
+
+GZ lost a submission on each close with untagged camera-only images.
+Its arm adapter is separate from the TPP rig. Requiring the joined GZ
+skin before drawing kept the preceding map intact on `2a39be36900d`.
+That exposed a second failure. The compositor dropped two submissions
+per close even with the correct map images, 145 and 113 ms old.
+
+The compositor now reads the handset flag from the admitted pair and
+compares it with the immediately following field generation. Only a
+pose mismatch with a fresh rig can retain that exact stereo image.
+The player, camera, activation, focus and spaces must still match.
+Pause, a reopened map or an image older than 250 ms ends this allowance.
+The original poses and eye rectangles remain attached to the pixels.
+
+On `4309830f1621`, GZ returned from both map closes, rifle use and
+Pause without an empty submission. In two five-second windows per state
+the average fresh pairs/s were 34.03 before the map, 37.23 while open,
+35.61 after closing, 35.42 after reopening and 38.93 back in play.
+The short samples show a pacing shortfall throughout. They do not isolate
+its cause. See the [observations and frame timings](FREE_PLAY_ACCEPTANCE.json).
+
+### Second rigid shell and GZ map stow — 19 December 2026
+
+Both games returned their first three Present calls on `3aaebe5f1b5b`
+with the game-specific swapchain. TPP resumed from Continue with no
+empty frames and completed two handset cycles. The FOB notice exposed a
+second rigid shell with one LFOREARM joint, root parent and matching
+body placement. It now follows the same palette as the articulated hand.
+Other resources still need the full hand layout.
+
+At the GZ overlook, two stows lost two and three submissions respectively.
+Both were pose-only rejections. A command-time check alone missed these
+returns. The follow-up remembers the last live map and accepts only the
+same terminal during VR stow or the first following field generation.
+An intermediate wait for the same player's skin can preserve the event
+without admitting new pixels. The 250 ms limit, original eye poses, camera,
+activation, tracking space and focus still apply. See [the measured
+windows](FREE_PLAY_ACCEPTANCE.json) for startup, movement and optics.
+
+### Resize and completed FOB guide — 19 December 2026
+
+The shared method change on `f9a099f7f794` let TPP enter the ACC without
+an empty submission. A separate GZ startup re-entered ResizeBuffers with
+the capture mutex held. This supersedes the shared method approach below.
+The game now receives a forwarding interface from its factory. The two
+window tests check a second untouched swapchain, nested Present, a live
+backbuffer resize refusal, release, successful resize and resumed Present.
+
+TPP mode 10 paused the terminal before Help opened. A fresh controller
+sample differed from the previous palm by 20 degrees while no new skin
+or handset was attached. Waiting for the paused skin now preserves the
+last joined pair. The regression failed before the change and passed
+after it. During Help both eyes showed a stationary cuff while the hand
+moved. Only one modular part refreshed. Verify the current model and
+assembly before carrying over any older costume result. After the notice,
+two ordinary cycles and 0.247 m of walking completed in the same session.
+
+### First Present and GZ map return — 19 December 2026
+
+On `9d7e8dea0191` TPP stopped during the first forwarded Present. The
+crashing thread exhausted its stack inside a repeated Steam overlay call.
+The precise initialization order remains unknown. Capture now forwards
+through the two DXGI swapchain method entries. It leaves the graphics
+function bodies alone and restores only entries it still owns. Both render
+window tests run a real test Present, normal Present and resize through a
+second consumer. Check native startup and both eye images in each game.
+
+The same build reached the GZ overlook. Guard marking, clearing, marking
+again and a separate anti-air gun radio answer were observed. The guard
+radio answer, hit, reload and mission progression remain open. Both map
+closes lost projection 116 ms after a VR Menu press. A pose-only rejection
+can now retain the admitted pair for up to 250 ms from both the stow and
+the sample. The original player, camera, focus, space and terminal or its
+first closed generation must match. Pause, reopening and tracking loss
+disarm retention. No rejected draw becomes a new image. Check both closes
+and ordinary movement under load. See [measurements](FREE_PLAY_ACCEPTANCE.json).
+
+### Stereo stalls and Continue — 19 December 2026
+
+The [follow-up simulator run](FREE_PLAY_ACCEPTANCE.json) used `902653ffafb8`.
+TPP reached all four grids on the completed ACC save. One-tap stow and
+reopening worked on the reviewed route. A notice interrupted a hand sample.
+Three tab checks missed a held input even though the page changed in both
+eyes. One native button trace lasted 67 ms. A Back during loading did not
+escape the grid. Waiting for the page to settle allowed Back to return to
+the cabin. Keep the guide, input timing and physical hand checks open.
+
+| Report | Reproduction and change | Remaining check |
+| --- | --- | --- |
+| GZ starts black, binocular view sticks | Both eyes held a loading panel for over two minutes. Stereo draws completed while the same 150 ms check discarded work at multiple delivery stages. TPP also retained a cabin image through hundreds of completed pairs. A fresh joined draw can now carry its original player, camera, reference, focus and menu identity through a bounded transfer. XR verifies it again before releasing the two images together. | Check first projection, sustained new pairs, image age, delayed deliveries, weapon turns and stow under load. Check ordinary rendering separately. |
+| Brief black frames entering the ACC | Five empty submissions occurred after the physical Continue pulse and before native title closure. A camera-only pose mismatch with the same skin owner can retain the exact preceding pair for up to 250 ms from confirmation and from the sample. Repeated button samples cannot extend this interval. | Check the title-to-cabin handoff while moving. Retain the ordinary rejection of mismatched skin and camera updates. |
+
+The render deadline stays at 150 ms. A 500 ms transfer ceiling is a safety
+bound. Headset performance is still judged against the runtime period.
+
+### Cabin and Ground Zeroes gameplay — 19 December 2026
+
+[Simulator observations](FREE_PLAY_ACCEPTANCE.json) belong to `f767bdf69464`.
+The changes below require review on the next checked build.
+
+| Area | Finding and change | Remaining check |
+| --- | --- | --- |
+| ACC iDroid | One Menu pulse delivered START across a neutral gap. The terminal closed and reopened. The control now consumes a pulse after delivery is interrupted or the terminal changes. | Stow and immediately reopen on a separate tap after movement, Help and a tracking interruption. |
+| Notices and guides | Bonus notices took over while the ordinary popup flag was clear. The stow and open paths check the foreground notice and revalidate terminal state. A no-op Lua result or unreadable closing flag cannot release guide restrictions. | Check all four grids through Back and re-entry. Use a real unfinished lesson for forced stow and progression. |
+| Movement and hands | Tests reproduced double application of the walking offset during map focus and lean becoming permanent movement at contact. Walking, physical lean and the menu anchor now use the same cabin frame. Tape alignment uses the displayed solved palm. | Check the aisle, walls, both grips, open lid and withdrawal through motion. The earlier short reach remains an observation from its own setup. |
+| Title and workbench | A lost grip during a menu switch could seat a tape. Losing focus now cancels the pending selection and requires release. Ink follows the touched sheet. Missing photo uploads retry and another optic cannot supply the finder image. | Check both hands, overlapping notes, camera stow, reload, Eject and Continue. Verify physical reach with the personal profile. |
+| GZ weapon view | Two empty submissions during ready and lower had the same short rig mismatch. Only this transition can retain an already accepted, matching pair for up to 500 ms. | Check draw, aim, fire, reload and lower through real combat. Other empty frames remain unclassified. |
+| GZ recon | A new owner, marker pool or activation now starts a clean query. Partial homing reads cannot overwrite the native state. A failed point read cannot target the origin. The mission restriction must be readable before radio dispatch. | Repeat clear with the physical controls. Verify occlusion, terrain placement, enemy labels, glow and optic materials. The map pin dispatcher alone does not supply a verified binocular terrain hit. |
+| Stereo and pacing | GZ retained an image for up to 23.756 s in the sampled windows. The lens path reuses the two head transforms, skips invisible glass and discards expired pairs before copying. The two diagnostics writers now serialize complete reports. | Compare equivalent windows in each game. Verify final eye content, depth, freshness and the diagnostics stream. Sustained pacing and idle blackout remain open. |
+
+The simulator now uses a viewing grip for the left-hand screen. The original
+edge-on test pose did not justify moving the native handset. The GZ session
+also exposed a stale Steam running flag. Only a verified GZ executable with
+no active game uses the direct fallback in that case. Steam remains running.
+
+### Ground Zeroes launch — 19 December 2026
+
+The physical launcher rejected the installed GZ directory because it required
+mgsvtpp.exe. GZ also inherited a custom resolution from the saved display
+file that the TPP-only graphics editor rejected. Both launchers now use the
+selected executable and headset runtime. The GZ folder passes Meta Link
+preflight. The launch fixture verifies Steam ID 311340 and environment cleanup.
+GZ owns its fixed canvas, the game-specific binocular assets and its own
+settings. On `f767bdf69464` the initially exclusive swap chain became windowed
+and the preview reached 1280 × 720 with native 3840 × 2160 retained. The
+simulator showed the startup logo and autosave notice in both eyes. Physical
+gameplay and operation completion remain open.
+
+### 1.0 triage — 19 December 2026
+
+FP01–03 and FP05–10 have implementation with acceptance pending. FP04,
+FP11 and FP15 are partial. FP12 tracks breadth. FP13 and FP14 have scoped
+resolutions. FP16 needs reproduction, FP17 retains visual limits and FP18
+needs diagnosis. See the [release order](RELEASE_PLAN.md) for the additional
+idle, menu, performance and garment checks. This audit changes no field
+verdict. The new optic exposure test exercises a synthetic viewport only.
+
+### Loadout on Snake's body — November 29
+
+Field receivers now have direct right-palm contact for the six custom firearm definitions. The fitted torso carries the binocular, handset and quick-draw positions. Outfits with the native item joint can open the wrist equipment picker from that pocket. A physical draw starts with hand-driven motion and passes control to the existing functional equipment path. The game owns firing, consuming stock and restrictions.
+
+The same field snapshot now carries eight Support and eight Item subindices. The Afghanistan loadout has one empty Item slot. Its eight Support models, phantom cigar and NVGs come from locally imported retail geometry. Water-resistant and smoke cartons share a VR folded carry form. The three medicines share the scored tablet silhouette from their native loadout icons. Pouch pickup keeps the source ID through hand movement, checks the current slot on release and leaves use to MGSV. The accessory and belt positions are VR fits. [Body gear plan](BODY_GEAR_PLAN.md)
+
+On installed development `11ffc837dcbb`, the on-foot simulator check matched all 15 occupied pocket entries to the retail loadout. Both final eyes showed all 15 held forms across the draws and wrist turns. The glove obscured the tablets from above. Turning the bionic palm toward the viewer exposed each at the fingers. The empty magazine selected native Support index 1, and drawing the original stun grenade restored index 0. The main and back receivers and the sidearm also reached the right hand. Physical fit, precise finger closure and clearance between bulky adjacent objects remain open.
+
+On `4b1f8960a62e`, all 15 occupied compartments matched the native selection and supported the full reach, lift, inspect and return sequence in Afghanistan. Close inspection showed the medicine between the fingers when the palm turned inward. The binocular completed its chest-to-hand transition. The left iDroid opened its native map. The sidearm missed once after the back primary, then drew on a fresh reach. Night vision activated in both eyes on Item selection and the original selection was restored.
+
+Development `a427f72633d4` preserves the calibrated holster contact across the previous weapon's Ready animation and waits for an actual controller pull. The hip primary, back primary, sidearm, chest binocular and left iDroid all drew in that order in one field run. Both eye images were reviewed.
+
+On development `2214413ff2cd`, Snake drew all five fixed pieces of gear in a single crouched Afghanistan sequence with full-body IK. The pistol stayed at the grip on squeeze, moved about 3 cm with the hand during the partial lift, handed off to the native sidearm and returned. Both eye images showed all five held devices. The jacket obscured the holstered grip when looking down, including in the standing check. All eight Support and seven Item draws and returns completed while standing. The palm and edge views exposed the carried pieces in both eyes.
+
+On `a82e85ad68de` the leather-jacket cargo pockets matched the native trousers. The eight Support and seven Item draws showed the expected carried models in both eyes. Four Support returns missed the lower row after the wrist inspection. The down-look still put the collar in front of the pistol. On `309bb57f5613` the tracked head published independently of the solved neck. The pistol grip was visible in a straight-down view and all eight Support returns succeeded. A direct look over the thigh showed the field photo camera immediately above the grip. On `af2d80aa8bb3` this outfit conceals the stowed photo camera and shows it when picked up. All 20 equipped draws completed with full-body IK. Sidearm travel before native handoff measured 4.8 cm crouched and 4.6 cm standing in the partial-draw check. The normal crouched downward view exposed the grip in both eyes. The jacket can obstruct it when standing or leaning at a steep angle. The sample magazine and NVG draws selected the native entries, and the original indices were restored.
+
+### Cabin cassette print
+
+The November 21 trailer exposed reflected SONY lettering on the loose cassette and in the open player. Development `89e11a7521cd` corrects the horizontal basis of the owned cassette shell. The action labels use their existing front and rear UVs.
+
+### Coco’s Phantom Pain feedback — 15 November 2026
+
+The November 15 Discord message and its full `Nightly 2026-11-12 feedback.txt` attachment describe the reports on that nightly. [Coco’s Discord thread](https://discord.com/channels/@me/1550036428556079174)
+
+| Report | Current disposition |
+| --- | --- |
+| Legs sometimes appear ahead of the camera while crawling | `6faeb8d8db6c` keeps the body concealed during a transient unknown field stance. The native posture roundtrip passed. Both prone eyes showed hands, forearms and ground shadows. Full Body was off in the simulator. Full Body on with live IOBT and the complete shadow silhouette still need physical review. |
+| Two-handed forward reach is restricted in crawl. The front grip also looks wrong while crouched. | `879ece154ca9` lets the prone clavicle pivot through a floor-checked reach, preserving native arm lengths. With the firing hand 12 cm farther forward, the equipped sniper acquired left support in three crouched and three prone trials. Both eyes reviewed at a held contact. Sustained forward motion under grip and Coco's other weapon geometry remain open. |
+| Releasing the move stick can take Snake 0.5–1 m sideways, usually right and most noticeable crouched | `7e9729b4376a` limits the native locomotion step after verified stick neutral. In matched flat pulses, maximum horizontal carry from first neutral fell from 0.470 to 0.006 m forward in crouch, 0.356 to 0.017 m right in crouch, and 0.308 to 0.039 m forward standing. The exact large uncommanded sideways step and physical controller behavior remain open. |
+| Small crouched inputs can move too far or begin with alternating left/right steps | Small crouch input retains the native creep range. The checked native stop reduced the forward and right 100 ms crouched pulse carry to 0.006 m and 0.017 m respectively. The alternating-step report and high-stick crouch gait need targeted review. |
+| Larger rocks and steep edges can turn Snake unexpectedly or interrupt travel | The prior build changed native body yaw by 94° after a commanded reversal at the second ridge. `7e9729b4376a` reached the same ridge, gained 0.30 m over 0.43 m horizontally, settled within 0.045 m after a sampled uphill release, and held the fixed-head view within 0.02°. An unsolicited turn remains open. |
+| Suggestion to recenter on mortar and mounted-gun entry, possibly on stance changes | On `8e4fdc46e343` the Sloped West gun accepted crouched entry, aim on either handle, firing and dismount. The front approach centered the gun. On side entry Snake was still turning when the VR view latched. On the follow-up, gun and view settled within 0.01° on side entry with a stationary headset. The type-81 mortar remains open. |
+| Picked-up enemy rifles such as the AK-47 shake in the hands | On `aa670674f687` the left glove swapped the hip rifle for native West AR equipment 27 from 4.016 m. The previous hip rifle appeared on the ground. Snake still had Support selected, so held-rifle and sight jitter remain open. |
+| Helicopter sequences still stutter | On `6faeb8d8db6c` at 2368×2576 per eye, the settled native flight ran at 89.08–90.00 fresh pairs/s with 36 repeats in 18 windows. A flight-start window fell to 59.46 fresh pairs/s. At 125% source size the same flight reproduced sustained cadence loss. The report remains open. |
+| Supersampling adds stutter despite low, stable reported CPU/GPU times | Reproduced on the same simulator sortie. Raising source size from 2368×2576 to 2960×3220 per eye reduced median delivery from 89.68 to 72.20 fresh pairs/s. GPU scene time rose from 6.62 to 11.79 ms, above the 11.11 ms refresh budget in this configuration. The original profile was restored. Physical low-timing stutter remains open. |
+| A yellow rectangular filter has visible edges in early sandy areas | Both eyes of the corrected build's sunny landing-zone view showed the terrain with no visible rectangular boundary. The engine already suppresses the identified monoscopic storm camera spray in first person. The exact report scene and effect remain open. |
+| Ladder grabs can place Snake about a metre to the left | Open. Capture a specific ladder and compare native grab alignment and rendered hands. |
+| Mortar positioning can be off and its aim is hard to read with HUD elements disabled | The existing mounted eye and physical handle paths are in place. The approach to mortar 002 stopped at detection at `(42.68, 331.30, 125.88)`. The alternate mortar 001 approach stopped at its first detection check at `(44.37, 330.88, 150.31)`. Both earlier attempts left full health and sent no mount input. On the later sortie Snake reached mortar 002 at full health and pressed Interact. He stayed on foot. Entry alignment and HUD-off aim remain open. |
+| Rocket Arm camera can stop following, crowd the exhaust, zoom far away, lose its aim point or hide the arm | `6faeb8d8db6c` uses the projectile camera's native visibility and near plane for the wrist feed. The Stun Rocket Arm steered and returned successfully in a 6.2 s sample. Both eyes showed the wrist display. Exhaust remained visible in the lower corner. Wider camera behavior and launch alignment remain open. |
+| Rocket Arm launch can diverge from the aim direction even after recentering | On `8e4fdc46e343`, the solved left socket differed from early native flight travel by 49–56° before deliberate steering. The projectile camera and travel direction converged within 0.2°. The projectile returned. Pre-trigger socket data was unavailable on this build. The follow-up exposed the socket before the trigger. On its checked sortie the last ready pose differed by 6.54° from the earliest measured flight segment. Alignment at the launch instant and impact remain open. |
+| Binoculars can mark enemies through walls or other obstacles | Automatic acquisition and explicit marking require a clear ray to the selected actor. At Sloped West on `7e9729b4376a`, the physical binoculars acquired and explicitly marked the exposed watchtower guard. Two other soldiers did not acquire from the same vantage, including a line obstructed by the camp fence. Both eyes reviewed. The explicit solid-wall case remains open. |
+
+### Field draw and throw — 21 November 2026
+
+The field interaction batch on `575b896f54be` selected all four native draw slots with the right controller and preserved the firearm loadout. Grip release launched grade-two stun grenade 374 and empty magazine 349 through the game's projectile routine. The stun grenade consumed one unit. Landing locations, guards hearing either impact, throwing loose trash and remote shoulder carry still need separate verification or implementation.
+
+### Title-to-cabin blinking at increased eye size — 21 November 2026
+
+The side-entry check on `2a3a528ace7b` measured a 73.43° initial separation between gun and view. With the headset fixed, the separation dropped below 0.01° as Snake stepped into position. Both eyes showed the mounted gun in front. At mortar 002, Snake reached (89.249, 334.033, 99.102) at full health, faced the fixture and used Interact. The native state stayed on foot. The real Stun Rocket Arm's last ready socket differed from the first observed flight segment by 6.54° on this sortie. The projectile returned and both eyes showed the wrist feed. The exact trigger frame and impact remain open.
+
+The separate headset report of losing center during movement and hand interaction could not be matched to a physical run in the two available game logs. A reproducible camera contract failure did absorb a simultaneous 20 cm reach when the OpenXR LOCAL origin changed. The correction uses the runtime's space-to-space transform. A physical replay and turns while leaning remain open.
+
+Repeated simulated seated reach/turn/return cycles in the production camera code also left a persistent horizontal offset. A regression using four 45 cm reaches and 30° turns failed on the preceding code and passed after pivot compensation was reduced during the physical return. Physical headset reproduction remains open.
+
+On the same development DLL, the left iDroid reached mission preparation and the native free-roam sortie loaded Afghanistan and disembarked. Both eyes showed the sunny landing terrain. With automatic cover enabled the 90-second Sloped West approach stopped 15.8 m short of the barrier. The subsequent 45-second approach identified the authored type-82 gun under its new runtime ID and ended 8.6 m short, undetected and at full health. Neither approach exercised the reported contact or mounted behavior.
+
+With travel time extended, crouched Snake entered native wall cover at (152.038, 329.193, 52.054) on stick input into the barrier. Stick input away cleared the native cover state on the first observation. Both eyes were reviewed. Sliding along cover remains open because the ordinary traversal probe stopped before sending the lateral input.
+
+The longer approach also reached the type-82 mounted gun. One interaction cleared ordinary action and moved Snake about 1.7 m to the operating position. He remained crouched with his hands free in the eye images. All 54 subsequent observations reported on-foot controls. The standing-only posture check excluded crouched operators. The follow-up allows crouched entry for the two recognized stationary-weapon actions. The raw action ID on this specific gun, physical handle control, firing, recenter and dismount still require verification.
+
+At 2960×3220 per eye, the intermediate DLL `caa53c2405c4` submitted 57 empty frames during a late first rig. The next DLL `6a0554a72e05` retained the pending menu during that wait. Its 5-second windows accounted for 5,799 frames. The sole empty submission coincided with native title closure at rig age 95 ms with the same camera owner and activation. Continue reached the ACC and both compositor eyes showed the cabin. The display profile was restored byte-for-byte. On the final DLL `871ad607d6e2`, the same route reached the ACC with zero empty submissions in 13 complete windows (5,840 frames). The left and right final eyes were reviewed at Press Start, Continue hover and ACC arrival. The helicopter performance report above tracks the full sortie.
+
+### Cabin handling report — 18 November 2026
+
+In the field replay on `95ca0f1e21b1`, all samples after grip release showed neutral controls, starting 42 ms after opening the glove. The native throwable stayed equipped and no hand-directed launch was observed. The revised gesture handles uneven pose arrival and brief skin publication gaps. The field glove also offers the selected dropped instance through the native pickup prompt. A real rifle swap remains unverified. The debris physics owner and the handoff from a remote downed actor to native carry are unresolved.
+
+In the Afghanistan field on `5f976a1605a1`, an empty left hand acquired Golden Crescent at 7.90 m and 9.39 m with optics stowed. The game harvested two distinct locators and their repopulation flags read 255. Both eyes were reviewed around the second pickup. This covers the field harvest gesture. Other collectibles, dropped weapons, loose props, impact distraction and remote body carry have separate acceptance gaps.
+
+The new gravity glove gesture targets registered loose tapes, the camera,
+marker and loose paper. The prop travels to the receiving hand and drops if
+the gesture loses grip, tracking or scene ownership. Direct cassette insertion,
+camera operation and paper attachment retain their existing controls. Added a
+close squeeze to the native rat's palm pickup. Shelf and wall response changed
+for loose studio drops. Full collision coverage for the cabin, moving native
+fixtures and headset review are open. Older rat pickup observations apply to
+their original candidate.
+
+One right-hand title-cabin cassette pull, catch, lift and release was observed
+on checked development `6fe805ac6e20`. The portrait clip shows the cassette
+leaving the seat and dropping to the floor. The sleeve partly obscures contact.
+The native rats in the shot remain on the floor.
+
 ### Prologue return point — 11 November 2026
 
 **Verified local section bookmark; exact-position save system remains open.**

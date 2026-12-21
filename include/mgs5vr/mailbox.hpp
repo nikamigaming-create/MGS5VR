@@ -7,6 +7,7 @@
 #include <mutex>
 #include <atomic>
 #include <array>
+#include <optional>
 #include "core.hpp"
 #include "stereo.hpp"
 
@@ -74,7 +75,10 @@ public:
     TextureConsumer(const TextureConsumer&)=delete;
     TextureConsumer& operator=(const TextureConsumer&)=delete;
     // Open/copy on a separate D3D11 device; the game's context is never used here.
-    bool consume(const std::shared_ptr<TextureChannel>& channel);
+    // XR passes the steady-clock time of this poll to skip stereo copies
+    // already ineligible for admission. Mono and ordinary transfers ignore age.
+    bool consume(const std::shared_ptr<TextureChannel>& channel,
+                 std::optional<uint64_t> stereoNowMs=std::nullopt);
     // Poll completed copy/releases on this XR thread without consuming images.
     // Call after submission as well as acquisition, before xrWaitFrame sleeps.
     void poll();

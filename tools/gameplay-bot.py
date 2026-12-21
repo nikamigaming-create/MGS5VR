@@ -272,8 +272,12 @@ def main():
                 source_film=film_policy.get('source_eye_film') is True
                 if source_film and (args.command!='bench-film' or not args.record):
                     raise BotFault('Source-eye cabin film requires bench-film and --record')
+                cassette_closeup=film_policy.get('cassette_closeup') is True
+                if cassette_closeup and not source_film:
+                    raise BotFault('Cassette closeup requires a recorded source-eye film')
                 result=workbench(live,timeout=args.seconds,film=args.command=='bench-film',
-                                 on_ready=start_recording if args.record else None,source_film=source_film)
+                                 on_ready=start_recording if args.record else None,source_film=source_film,
+                                 cassette_closeup=cassette_closeup,camera_chapter=source_film and film_policy.get('chapter')=='camera')
             elif args.command == "studio-board":
                 from gameplay_bot.cabin_workbench import inspect_persisted_board
                 result=inspect_persisted_board(live,timeout=args.seconds)
@@ -409,8 +413,11 @@ def main():
                         enter_game = after_verified_arrival(enter_game, start_recording)
                 else:
                     start_recording()
-                result = run_suite(behavior, suite, checkpoint,
-                                   enter_game)
+                with ExitStack() as filming:
+                    if args.record and suite.get('field_performance'):
+                        from gameplay_bot.field_performance import relaxed_stance
+                        filming.enter_context(relaxed_stance(live))
+                    result = run_suite(behavior, suite, checkpoint, enter_game)
             if recording and result.get("status") in ("observed_pass", "observed_arrival", "observed"):
                 live.release()
                 recording.capture_tail()

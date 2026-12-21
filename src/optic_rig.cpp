@@ -332,7 +332,21 @@ bool binocularEyeVisible(const OpticPose& optic,Pose eye,float maxEyeDistance){
     const auto local=compose(inverse(optic.rightEyepiece),eye).position;
     // Presentation remains live while carried. The separate interaction
     // gate still reports bringing binoculars to the eye to mission scripts.
-    return local.z>.002f;
+    return local.z>.002f&&local.z>binocularMinimumFacing*std::sqrt(dot(local,local));
+}
+
+bool binocularLensInView(const OpticPose& optic,const EyeView& eye,float maxEyeDistance){
+    if(!binocularEyeVisible(optic,eye.pose,maxEyeDistance)||!valid(eye.fov))return false;
+    // Test a sphere around the whole aperture against the asymmetric
+    // display planes, including a small margin for the rim. A centre-only
+    // test drops visible glass as it crosses the edge of the display.
+    const auto p=compose(inverse(eye.pose),optic.rightEyepiece).position;
+    constexpr float radius=binocularOcularRadius+.002f;
+    const auto inside=[&](float offset,float angle){
+        return offset*std::cos(angle)+p.z*std::sin(angle)>=-radius;
+    };
+    return p.z<radius&&inside(p.x,eye.fov.left)&&inside(-p.x,-eye.fov.right)
+        &&inside(p.y,eye.fov.down)&&inside(-p.y,-eye.fov.up);
 }
 
 bool validateBinocularViews(const OpticSample& optic,const Pose& head,

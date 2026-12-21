@@ -70,6 +70,9 @@ try {
     [IO.Directory]::CreateDirectory((Join-Path $mgsPackage 'assets'))|Out-Null
     Copy-Item -LiteralPath (Join-Path $mgsOriginalPackage 'assets\controls') -Destination (Join-Path $mgsPackage 'assets') -Recurse
     $mgsMockSource=Join-Path $mgsFixtureRoot 'fixture-importer.cs'
+    Copy-Item -LiteralPath (Join-Path $mgsOriginalPackage 'tools/pouch-assets.json') -Destination (Join-Path $mgsPackage 'tools')
+    [IO.Directory]::CreateDirectory((Join-Path $mgsPackage 'profiles')) | Out-Null
+    Copy-Item -LiteralPath (Join-Path $mgsOriginalPackage 'profiles/gz-1.0.0.5.json') -Destination (Join-Path $mgsPackage 'profiles')
     [IO.File]::WriteAllText($mgsMockSource,@'
 using System;
 using System.IO;
@@ -113,6 +116,8 @@ class FixtureImporter {
                 'retail-assets\Assets\tpp\item\idr\Pictures\idr0_main0_def_c00_bsm.dds'='6129BF4BF7AB5A43F0180465356BE4735B5591C0FA77A96172377662A45E18E7'
                 'retail-assets\shaders\dx11\fox3ddf_blin_4mt-ps.dxbc'='CABC964687CD259E0189B33968B090980AAB7E12A9C603E8560536AE2A9E64FE'
             }
+            $pouchManifest = Get-Content -Raw -LiteralPath (Join-Path $mgsPackage 'tools/pouch-assets.json') | ConvertFrom-Json
+            foreach ($entry in $pouchManifest.PSObject.Properties) { $mgsAssets[$entry.Name.Replace('/','\')] = $entry.Value.ToUpperInvariant() }
             foreach ($mgsAsset in $mgsAssets.Keys) {
                 $mgsAssetPath=Join-Path $mgsCaseDir $mgsAsset
                 [IO.Directory]::CreateDirectory((Split-Path -Parent $mgsAssetPath)) | Out-Null

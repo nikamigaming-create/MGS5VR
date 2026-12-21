@@ -94,6 +94,17 @@ class EncodedCoverageTests(unittest.TestCase):
 
 
 class NumericInventoryTests(unittest.TestCase):
+    def test_fractional_cpp_settings_and_duplicate_references(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'src').mkdir()
+            (root / 'src/controls.cpp').write_text(
+                '{"settings.gain", 2, .25f, 4},\nuse("settings.gain", "settings.gain");\n',
+                encoding='utf-8')
+            setting, = audit.build(root)['settings']
+            self.assertEqual((setting['default'], setting['minimum'], setting['maximum']), (2, .25, 4))
+            self.assertEqual([row['line'] for row in setting['references']], [1, 2])
+
     def test_cpp_ignores_comments_raw_strings_and_identifiers(self):
         source = 'const float depth=.08f; // 123\n/* 987\n654 */\nauto s=R"tag(4.5f)tag";\nint r8=0x20;'
         values = list(audit.literals(source))

@@ -16,22 +16,91 @@ FetchContent_Declare(openxr GIT_REPOSITORY https://github.com/KhronosGroup/OpenX
 FetchContent_Declare(minhook GIT_REPOSITORY https://github.com/TsudaKageyu/minhook.git
   GIT_TAG c3fcafdc10146beb5919319d0683e44e3c30d537)
 FetchContent_MakeAvailable(openxr minhook)
-  add_library(mgs5vr_core STATIC src/core.cpp src/input_bridge.cpp src/controls.cpp src/control_prompts.cpp src/native_controls.cpp src/head_camera.cpp src/stereo.cpp src/optic_rig.cpp src/arm_ik.cpp src/wrist_selector.cpp src/idroid_rig.cpp src/opening_selector.cpp src/cabin_props.cpp src/cabin_studio.cpp src/native_text_keyboard.cpp)
+add_library(mgs5vr_core STATIC
+  src/arm_ik.cpp
+  src/cabin_models.cpp
+  src/cabin_props.cpp
+  src/cabin_studio.cpp
+  src/control_prompts.cpp
+  src/controls.cpp
+  src/body_draw.cpp
+  src/field_gear.cpp
+  src/manual_reload.cpp
+  src/controls_editor.cpp
+  src/core.cpp
+  src/head_camera.cpp
+  src/idroid_rig.cpp
+  src/input_bridge.cpp
+  src/native_controls.cpp
+  src/native_text_keyboard.cpp
+  src/opening_selector.cpp
+  src/optic_rig.cpp
+  src/stereo.cpp
+  src/wrist_kit.cpp
+  src/wrist_selector.cpp
+)
 target_include_directories(mgs5vr_core PUBLIC include)
-target_sources(mgs5vr_core PRIVATE src/controls_editor.cpp)
 target_link_libraries(mgs5vr_core PUBLIC gdi32 user32)
 target_compile_definitions(mgs5vr_core PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX)
-add_library(mgs5vr_runtime STATIC src/log.cpp src/mailbox.cpp src/gpu_timing.cpp src/native_performance.cpp src/performance_bridge.asm src/xr_runtime.cpp src/scene_capture.cpp src/ui_renderer.cpp src/player_visibility.cpp src/weather_effects.cpp src/controller_rig.cpp src/motion_melee.cpp src/optic_markers.cpp src/native_video.cpp src/animal_interaction.cpp src/small_animal.cpp)
-target_sources(mgs5vr_runtime PRIVATE src/ui_clip.cpp src/forearm_visibility.cpp src/cabin_cover.cpp src/eye_resampler.cpp src/idroid_effect_probe.cpp src/idroid_attachment.cpp src/optic_native_lighting_probe.cpp src/vehicle_weapon.cpp src/cabin_studio_store.cpp src/native_text_input.cpp)
+add_library(mgs5vr_runtime STATIC
+  src/animal_interaction.cpp
+  src/cabin_cover.cpp
+  src/cabin_studio_store.cpp
+  src/controller_rig.cpp
+  src/controls_panel_renderer.cpp
+  src/eye_resampler.cpp
+  src/forearm_visibility.cpp
+  src/gpu_timing.cpp
+  src/gz_recon.cpp
+  src/gz_rig.cpp
+  src/idroid_attachment.cpp
+  src/idroid_effect_probe.cpp
+  src/log.cpp
+  src/mailbox.cpp
+  src/motion_melee.cpp
+  src/native_cover.cpp
+  src/native_foot_stop.cpp
+  src/native_performance.cpp
+  src/native_text_input.cpp
+  src/native_video.cpp
+  src/optic_markers.cpp
+  src/field_collection.cpp
+  src/field_pickable.cpp
+  src/optic_native_lighting_probe.cpp
+  src/performance_bridge.asm
+  src/player_visibility.cpp
+  src/scene_capture.cpp
+  src/small_animal.cpp
+  src/ui_clip.cpp
+  src/ui_renderer.cpp
+  src/vehicle_weapon.cpp
+  src/weather_effects.cpp
+  src/xr_body_tracking.cpp
+  src/xr_runtime.cpp
+)
 target_link_libraries(mgs5vr_runtime PUBLIC d3dcompiler bcrypt windowscodecs)
-target_sources(mgs5vr_runtime PRIVATE src/native_cover.cpp src/gz_rig.cpp src/gz_recon.cpp)
-target_sources(mgs5vr_runtime PRIVATE src/controls_panel_renderer.cpp)
 target_include_directories(mgs5vr_runtime PUBLIC include)
 target_compile_definitions(mgs5vr_runtime PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX
   XR_USE_PLATFORM_WIN32 XR_USE_GRAPHICS_API_D3D11)
 target_link_libraries(mgs5vr_runtime PUBLIC mgs5vr_core OpenXR::openxr_loader d3d11 dxgi winmm minhook mfplat mfreadwrite mfuuid ole32)
-add_library(dinput8 SHARED src/proxy.cpp src/capture_hook.cpp src/render_size.cpp src/gamepad_hook.cpp src/camera_observer.cpp src/camera_consumer.cpp src/render_camera.cpp src/optic_renderer.cpp src/menu_surface.cpp src/native_actions.cpp src/camera_bridge.asm src/process_exit.cpp src/dinput8.def)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/native_cabin.lua src/native_presentation.lua src/native_god_mode.lua src/native_idroid_interruption.lua src/native_idroid_open.lua)
+add_library(dinput8 SHARED
+  src/camera_bridge.asm
+  src/camera_consumer.cpp
+  src/camera_observer.cpp
+  src/capture_hook.cpp
+  src/swapchain_dispatch.cpp
+  src/dinput8.def
+  src/gamepad_hook.cpp
+  src/menu_surface.cpp
+  src/native_actions.cpp
+  src/optic_renderer.cpp
+  src/process_exit.cpp
+  src/proxy.cpp
+  src/render_camera.cpp
+  src/render_size.cpp
+  src/retail_model.cpp
+)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/native_cabin.lua src/native_presentation.lua src/native_god_mode.lua src/native_idroid_interruption.lua src/native_idroid_open.lua src/native_idroid_stow.lua)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/native_cabin.lua" MGS5VR_NATIVE_CABIN_LUA)
 configure_file(src/native_cabin_script.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/generated/native_cabin_script.hpp" @ONLY)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/native_presentation.lua" MGS5VR_NATIVE_PRESENTATION_LUA)
@@ -42,6 +111,8 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/native_idroid_interruption.lua" MGS5V
 configure_file(src/native_idroid_interruption_script.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/generated/native_idroid_interruption_script.hpp" @ONLY)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/native_idroid_open.lua" MGS5VR_NATIVE_IDROID_OPEN_LUA)
 configure_file(src/native_idroid_open_script.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/generated/native_idroid_open_script.hpp" @ONLY)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/native_idroid_stow.lua" MGS5VR_NATIVE_IDROID_STOW_LUA)
+configure_file(src/native_idroid_stow_script.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/generated/native_idroid_stow_script.hpp" @ONLY)
 target_include_directories(dinput8 PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(dinput8 PRIVATE mgs5vr_runtime minhook bcrypt version d3dcompiler)
 add_executable(mgs5vr_probe src/probe.cpp)
@@ -50,9 +121,9 @@ target_compile_definitions(mgs5vr_audio_capture PRIVATE NTDDI_VERSION=0x0A00000A
 target_link_libraries(mgs5vr_audio_capture PRIVATE ole32 mmdevapi)
 target_link_libraries(mgs5vr_probe PRIVATE mgs5vr_runtime)
 enable_testing()
-add_executable(mgs5vr_gear_contact_tests tests/gear_contact_tests.cpp)
+add_executable(mgs5vr_gear_contact_tests tests/gear_contact_tests.cpp tests/field_gear_simulation.cpp tests/manual_reload_tests.cpp src/retail_model.cpp)
 target_include_directories(mgs5vr_gear_contact_tests PRIVATE include)
-target_link_libraries(mgs5vr_gear_contact_tests PRIVATE mgs5vr_core)
+target_link_libraries(mgs5vr_gear_contact_tests PRIVATE mgs5vr_core bcrypt)
 add_test(NAME body_gear_contact COMMAND mgs5vr_gear_contact_tests)
 enable_language(RC)
 configure_file(tools/launcher.rc.in "${CMAKE_CURRENT_BINARY_DIR}/launcher.rc" @ONLY)
@@ -66,7 +137,7 @@ add_test(NAME launcher_contracts COMMAND mgs5vr_launcher --self-test)
 add_test(NAME launcher_native_ui COMMAND mgs5vr_launcher --ui-self-test)
 add_test(NAME launcher_display_settings COMMAND powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/launcher_display_tests.ps1")
 add_test(NAME headset_launcher COMMAND powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/headset_launcher_tests.ps1")
-add_executable(mgs5vr_render_size_tests tests/render_size_tests.cpp src/render_size.cpp src/log.cpp)
+add_executable(mgs5vr_render_size_tests tests/render_size_tests.cpp src/render_size.cpp src/swapchain_dispatch.cpp src/log.cpp)
 target_include_directories(mgs5vr_render_size_tests PRIVATE include)
 target_compile_definitions(mgs5vr_render_size_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(mgs5vr_render_size_tests PRIVATE /W4 /WX /permissive- /EHsc)
@@ -77,14 +148,15 @@ add_test(NAME installer_safety COMMAND powershell.exe -NoLogo -NoProfile -NonInt
 find_program(MGS5VR_CSC csc.exe PATHS "$ENV{WINDIR}/Microsoft.NET/Framework64/v4.0.30319" REQUIRED NO_DEFAULT_PATH)
 set(MGS5VR_IMPORT_EXE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/mgs5vr_import.exe")
 file(TO_NATIVE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/tools/import-owned-assets.cs" MGS5VR_IMPORT_SOURCE)
+file(TO_NATIVE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/tools/import-reload-models.cs" MGS5VR_RELOAD_IMPORT_SOURCE)
 file(TO_NATIVE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/tools/import-cabin-actors.cs" MGS5VR_CABIN_IMPORT_SOURCE)
 file(TO_NATIVE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/tools/cabin-actor-data.cs" MGS5VR_CABIN_DATA_SOURCE)
 string(REPLACE "/" "\\" MGS5VR_IMPORT_OUTPUT "${MGS5VR_IMPORT_EXE}")
 add_custom_command(OUTPUT "${MGS5VR_IMPORT_EXE}"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>"
   COMMAND "${CMAKE_COMMAND}" -E env --unset=LIB "${MGS5VR_CSC}" /nologo /target:exe /platform:x64 /optimize+ /warnaserror+
-    "/out:${MGS5VR_IMPORT_OUTPUT}" "${MGS5VR_IMPORT_SOURCE}" "${MGS5VR_CABIN_IMPORT_SOURCE}" "${MGS5VR_CABIN_DATA_SOURCE}"
-  DEPENDS tools/import-owned-assets.cs tools/import-cabin-actors.cs tools/cabin-actor-data.cs VERBATIM)
+    "/out:${MGS5VR_IMPORT_OUTPUT}" "${MGS5VR_IMPORT_SOURCE}" "${MGS5VR_CABIN_IMPORT_SOURCE}" "${MGS5VR_CABIN_DATA_SOURCE}" "${MGS5VR_RELOAD_IMPORT_SOURCE}"
+  DEPENDS tools/import-owned-assets.cs tools/import-cabin-actors.cs tools/cabin-actor-data.cs tools/import-reload-models.cs VERBATIM)
 add_custom_target(mgs5vr_import ALL DEPENDS "${MGS5VR_IMPORT_EXE}")
 add_test(NAME owned_asset_importer COMMAND "${MGS5VR_IMPORT_EXE}" --self-test)
 add_test(NAME native_cabin_importer COMMAND "${MGS5VR_IMPORT_EXE}" --cabin-self-test)
@@ -163,6 +235,10 @@ target_link_libraries(mgs5vr_stale_demo_recovery_tests PRIVATE mgs5vr_core)
 add_test(NAME stale_demo_recovery COMMAND mgs5vr_stale_demo_recovery_tests)
 add_test(NAME launcher_settings_editor COMMAND powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/settings_editor_tests.ps1")
 add_test(NAME controls_editor_lifecycle COMMAND powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -STA -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/edit_controls_lifecycle_tests.ps1")
+add_executable(mgs5vr_xr_body_tracking_tests tests/xr_body_tracking_tests.cpp)
+target_link_libraries(mgs5vr_xr_body_tracking_tests PRIVATE mgs5vr_runtime)
+add_test(NAME xr_body_tracking_contract COMMAND mgs5vr_xr_body_tracking_tests)
+
 add_executable(mgs5vr_tests tests/core_tests.cpp)
 target_link_libraries(mgs5vr_tests PRIVATE mgs5vr_core)
 if(MSVC)
@@ -189,7 +265,7 @@ add_test(NAME tracked_ui_canvas_clip COMMAND mgs5vr_ui_clip_tests)
 add_executable(mgs5vr_proxy_tests tests/proxy_tests.cpp)
 target_link_libraries(mgs5vr_proxy_tests PRIVATE dinput8 dxguid)
 add_test(NAME system_dinput_forwarding COMMAND mgs5vr_proxy_tests)
-add_executable(mgs5vr_camera_observer_tests tests/camera_observer_tests.cpp tests/optic_renderer_checks.cpp src/camera_observer.cpp src/camera_consumer.cpp src/render_camera.cpp src/optic_renderer.cpp src/menu_surface.cpp src/camera_bridge.asm)
+add_executable(mgs5vr_camera_observer_tests tests/camera_observer_tests.cpp tests/optic_renderer_checks.cpp src/camera_observer.cpp src/camera_consumer.cpp src/render_camera.cpp src/optic_renderer.cpp src/retail_model.cpp src/menu_surface.cpp src/camera_bridge.asm)
 target_link_libraries(mgs5vr_camera_observer_tests PRIVATE mgs5vr_runtime minhook d3dcompiler)
 add_test(NAME camera_observer_passthrough COMMAND mgs5vr_camera_observer_tests)
 add_executable(mgs5vr_process_exit_tests tests/process_exit_tests.cpp src/process_exit.cpp)
@@ -230,7 +306,7 @@ install(DIRECTORY assets/fonts/permanent-marker DESTINATION assets/fonts COMPONE
 install(DIRECTORY assets/controls DESTINATION assets COMPONENT MGS5VR)
 install(DIRECTORY docs/ DESTINATION docs COMPONENT MGS5VR FILES_MATCHING PATTERN "*.md" PATTERN "*.png" PATTERN "*.svg" PATTERN "*.json")
 install(FILES tools/install.ps1 tools/uninstall.ps1 tools/setup.ps1 tools/launch-simulator.ps1 tools/launch-steam-simulator.ps1 tools/simulator-session-ownership.psm1 tools/launch-headset.ps1 tools/edit-controls.ps1 tools/launcher-maintenance.ps1 tools/launcher-display.ps1 tools/native-actions.py DESTINATION tools COMPONENT MGS5VR)
-install(FILES tools/install-cabin-actors.ps1 DESTINATION tools COMPONENT MGS5VR)
+install(FILES tools/install-cabin-actors.ps1 tools/pouch-assets.json DESTINATION tools COMPONENT MGS5VR)
 install(FILES tools/edit-settings.ps1 tools/settings-store.psm1 tools/launcher-cli.ps1 DESTINATION tools COMPONENT MGS5VR)
 install(FILES tools/launcher-bridge.ps1 DESTINATION tools COMPONENT MGS5VR)
 install(FILES profiles/tpp-1.0.15.4.json profiles/gz-1.0.0.5.json DESTINATION profiles COMPONENT MGS5VR)

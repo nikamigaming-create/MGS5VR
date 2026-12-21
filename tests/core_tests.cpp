@@ -1,8 +1,12 @@
 #include "mgs5vr/core.hpp"
 #include "mgs5vr/mounted_grip.hpp"
+#include "mgs5vr/hand_throw.hpp"
+#include "mgs5vr/body_draw.hpp"
 #include "mgs5vr/cabin_walk.hpp"
+#include "../src/cabin_models.hpp"
 #include "mgs5vr/cabin_rat_realization.hpp"
 #include "mgs5vr/arm_ik.hpp"
+#include "mgs5vr/rig_descendants.hpp"
 #include "mgs5vr/forearm_crop.hpp"
 #include "mgs5vr/input_bridge.hpp"
 #include "mgs5vr/motion_melee.hpp"
@@ -22,6 +26,7 @@
 #include "mgs5vr/render_layout.hpp"
 #include "mgs5vr/recon.hpp"
 #include "mgs5vr/optic_events.hpp"
+#include "mgs5vr/optic_exposure.hpp"
 #include "mgs5vr/optic_radio.hpp"
 #include "mgs5vr/player_visibility.hpp"
 #include "mgs5vr/native_menu_restrictions.hpp"
@@ -31,6 +36,8 @@
 #include "mgs5vr/vehicle_pedals.hpp"
 #include "mgs5vr/weapon_obstruction.hpp"
 #include "mgs5vr/gz_player.hpp"
+#include "mgs5vr/gz_recon.hpp"
+#include "mgs5vr/gz_rig.hpp"
 #include <unordered_map>
 #include <cmath>
 #include <iostream>
@@ -43,7 +50,514 @@ static int checks{},failures{};
 static void expect(bool ok,const char* name){++checks;if(!ok){++failures;std::cerr<<"FAIL "<<name<<'\n';}}
 static bool near(float a,float b){return std::abs(a-b)<0.0001f;}
 static bool same(Vec3 a,Vec3 b){return near(a.x,b.x)&&near(a.y,b.y)&&near(a.z,b.z);}
+static void testOpticExposure() {
+    std::array<unsigned char, 0x700> viewport{};
+    for (size_t i = 0; i < viewport.size(); ++i)
+        viewport[i] = static_cast<unsigned char>(i);
+    const auto address = reinterpret_cast<uintptr_t>(viewport.data());
+    const auto original = viewport;
+    const auto head = ExposureState::capture(address);
+
+    // Independent native offsets catch a matching mistake in capture and apply.
+    auto expected = original;
+    const auto invert = [&](size_t start, size_t count) {
+        for (size_t i = start; i < start + count; ++i)
+            expected[i] ^= 0xff;
+    };
+    invert(0x4e0, 32);
+    invert(0x594, 4);
+    invert(0x6ec, 4);
+    invert(0x6b8, 24);
+    invert(0x6f0, 1);
+    viewport = expected;
+    const auto lens = ExposureState::capture(address);
+    expect(!head.same(lens), "different head and lens exposure histories");
+    viewport[0x658] ^= 1; // readback belongs to the guard
+    head.apply(address);
+    auto restored = original;
+    restored[0x658] ^= 1;
+    expect(viewport == restored && head.same(ExposureState::capture(address)),
+           "restore all head exposure fields without reverting readbacks or gaps");
+    lens.apply(address);
+    expected[0x658] ^= 1;
+    expect(viewport == expected, "next lens pass resumes its own history");
+
+    ExposureState zero{};
+    auto negative = zero;
+    negative.current = -0.0f;
+    expect(!zero.same(negative), "exposure restoration detects changed float bits");
+}
+
+static void testStereoDelivery(const std::array<EyeFrame,2>& pair){
+    HeadCameraStatus status{};status.active=true;status.activation=4;
+    status.sourceCamera=11;status.sourcePlayerOwner=22;status.menuGeneration=7;
+    GzInputState input{true,11,22,GzMenuState{},true};
+    HeadCameraSample draw{};draw.applied=draw.stereoTracked=true;draw.rigSequence=8;
+    draw.trackingSequence=31;draw.sampleTime=100;draw.activation=4;draw.playerOwner=22;draw.menuGeneration=7;
+    auto& controls=draw.controllers;
+    controls.presentationFocused=true;controls.presentationEpoch=45;controls.referenceEpoch=3;
+    const auto live=gzDeliveryOwner(input,status,controls,true);
+    expect(live.complete()&&trackedDrawOwner(11,draw,status,true)==live,"GZ joins the rendered rig to the same live owner");
+    {
+        auto map=draw;
+        map.menuIdroid=map.menuOpen=map.controllers.handheldMenus=true;
+        auto open=status;
+        open.nativeIdroidOpen=open.nativeMenuOpen=true;
+        const auto canDraw=[](const HeadCameraSample& s,const HeadCameraStatus& camera){
+            return mayReplayGzStereo(s,trackedDrawOwner(11,s,camera,true));
+        };
+        expect(canDraw(map,open),"the joined GZ handset is drawable");
+        auto field=status;
+        ++field.menuGeneration;
+        auto first=draw;
+        first.controllers.handheldMenus=true;
+        first.menuGeneration=field.menuGeneration;
+        first.rigSequence=0;
+        expect(!canDraw(first,field)&&!canDraw(map,field),
+            "a camera-only field draw or retiring GZ map cannot overwrite the joined pair during stow");
+        first.rigSequence=9;
+        expect(canDraw(first,field),"the first joined field skin immediately resumes stereo after GZ stow");
+        ++first.playerOwner;
+        expect(!canDraw(first,field),"a different player's pose cannot replace the GZ stow image");
+        map.rigSequence=0;
+        expect(!canDraw(map,open),"a handheld map cannot replace an accepted pair before its skin");
+        map.menuIdroid=open.nativeIdroidOpen=false;
+        map.menuWorldQuad=true;
+        expect(canDraw(map,open),"native Pause still draws when skin jobs are stopped");
+        first.controllers.authoredCamera=true;
+        expect(canDraw(first,field),"authored shots keep their separate stereo path");
+    }
+    expect(!trackedDrawOwner(11,draw,status,false).complete(),"ordinary TPP field draws keep the original deadline");
+    controls.cabinPlay=true;
+    expect(trackedDrawOwner(11,draw,status,false)==live&&trackedDeliveryOwner(status,controls,true,false)==live,
+        "a joined TPP cabin owner can deliver a completed slow frame");
+    for(auto flag:{&ControllerFrame::loading,&ControllerFrame::avatarEditor,&ControllerFrame::nativeSceneCanvas,
+                   &ControllerFrame::frontEnd,&ControllerFrame::authoredCamera,&ControllerFrame::scriptedDemo,
+                   &ControllerFrame::cabinTransit}){
+        controls.*flag=true;
+        expect(!trackedDrawOwner(11,draw,status,false).complete()&&!trackedDeliveryOwner(status,controls,true,false).complete(),
+            "an outgoing cabin cannot lend its longer GPU deadline to a loading screen, canvas or native shot");
+        controls.*flag=false;
+    }
+    status.nativeMenuOpen=draw.menuOpen=true;
+    expect(!trackedDrawOwner(11,draw,status,false).complete(),"Pause cannot claim a slow cabin draw");
+    status.nativeIdroidOpen=draw.menuIdroid=controls.handheldMenus=true;
+    auto handheld=live;handheld.handheld=true;
+    expect(trackedDrawOwner(11,draw,status,false)==handheld,"the left-hand device carries the matching cabin handset owner");
+    draw.menuWorldQuad=true;
+    expect(!trackedDrawOwner(11,draw,status,false).complete(),"a world panel cannot replace the live cabin rig");
+    draw.menuWorldQuad=draw.menuOpen=draw.menuIdroid=status.nativeMenuOpen=status.nativeIdroidOpen=false;
+    controls.cabinPlay=controls.handheldMenus=false;
+    draw.rigSequence=0;
+    expect(!trackedDrawOwner(11,draw,status,true).complete(),"an unjoined skin cannot authorize delayed delivery");
+    draw.rigSequence=8;draw.menuGeneration=6;
+    expect(!trackedDrawOwner(11,draw,status,true).complete(),"an older menu cannot stamp a player draw");
+    draw.menuGeneration=7;controls.presentationFocused=false;
+    expect(!trackedDrawOwner(11,draw,status,true).complete()&&!gzDeliveryOwner(input,status,controls,true).complete(),
+        "a background session cannot draw or admit delayed GZ images");
+    controls.presentationFocused=true;
+    auto slow=pair;for(auto& eye:slow)eye.delivery=live;
+    AcceptedStereoFrame shown;
+    expect(!transferableEyePair(pair,251)&&!readyEyePair(slow,4,251)&&transferableEyePair(slow,600)
+        &&!transferableEyePair(slow,601)&&!transferableEyePair(slow,99),
+        "only the matched player transfer has a bounded 500 ms delivery window");
+    expect(!shown.accept(slow,7,4,300,3)&&!shown.accept(slow,7,4,300,2,live)
+        &&!shown.accept(slow,7,5,300,3,live)&&!shown.accept(slow,7,4,601,3,live),
+        "missing owner, changed reference or activation and late delivery reject both eyes");
+    for(unsigned field=0;field<6;++field){
+        auto changed=live;
+        if(field==0)++changed.camera;
+        if(field==1)++changed.player;
+        if(field==2)++changed.referenceEpoch;
+        if(field==3)++changed.presentationEpoch;
+        if(field==4)++changed.menuGeneration;
+        if(field==5)changed.handheld=true;
+        auto split=slow;split[1].delivery=changed;
+        expect(!transferableEyePair(split,110)&&!shown.accept(slow,7,4,300,3,changed),
+            "a single mismatched ownership field invalidates the whole pair");
+    }
+    auto skewed=slow;++skewed[1].sampleTime;
+    expect(!transferableEyePair(skewed,110),"the two eyes cannot be sampled on different ticks");
+    for(auto& eye:skewed){eye.sampleTime=100;eye.trackingSequence=0;}
+    expect(!transferableEyePair(skewed,110),"tagged images require a real tracking sequence");
+    input.menu->pause=true;
+    expect(!gzDeliveryOwner(input,status,controls,true).complete(),"a racing Pause invalidates delivery");
+    input.menu->pause=false;status.suspended=true;
+    expect(!gzDeliveryOwner(input,status,controls,true).complete(),"a suspended camera refuses new delayed images");
+    status.suspended=false;input.playerOwner=23;
+    expect(!gzDeliveryOwner(input,status,controls,true).complete(),"the registry must still own the player");
+    input.playerOwner=22;
+    expect(!gzDeliveryOwner(input,status,controls,false).complete(),"tracking loss refuses new delayed images");
+    input.menu.reset();
+    expect(!gzDeliveryOwner(input,status,controls,true).complete(),"unknown native menus refuse delayed images");
+    // Replay a long succession of completed 200 ms draws. No single
+    // sample may renew itself or be relabelled with current tracking.
+    bool continuous=true;
+    for(uint64_t index=0;index<600;++index){
+        const auto at=100+200*index;
+        for(auto& eye:slow){eye.sampleTime=at;eye.sourceSequence=9+index;eye.trackingSequence=31+index;}
+        continuous=shown.accept(slow,7,4,at+200,3,live)&&!shown.accept(slow,7,4,at+201,3,live)
+            &&shown.eyes()[0].sampleTime==at&&shown.eyes()[1].trackingSequence==31+index
+            &&near(shown.eyes()[0].view.pose.position.x,-.032f)&&near(shown.eyes()[1].view.pose.position.x,.032f)&&continuous;
+    }
+    expect(continuous,"a busy compositor advances each joined pair once and preserves both original poses");
+    for(auto& eye:slow){++eye.sourceSequence;--eye.sampleTime;}
+    expect(!shown.accept(slow,7,4,120100,3,live),"a newer draw cannot carry a regressed clock");
+    for(auto& eye:slow){++eye.sampleTime;--eye.trackingSequence;}
+    expect(!shown.accept(slow,7,4,120100,3,live),"a newer draw cannot regress tracking");
+    expect(!shown.accept(pair,7,4,120,3),"dropping a tag cannot roll back an already delivered pair");
+}
+
+static void testGzIdroidStowHandoff(){
+    GzInputState input{true,11,22,GzMenuState{true,false},true};
+    HeadCameraStatus map{};
+    map.active=map.nativeMenuOpen=map.nativeIdroidOpen=true;
+    map.activation=1;map.sourceCamera=11;map.sourcePlayerOwner=22;map.menuGeneration=1;
+    ControllerFrame controls{};
+    controls.presentationFocused=controls.handheldMenus=true;
+    controls.referenceEpoch=3;controls.presentationEpoch=5;
+    EyeFrame admitted{};
+    admitted.delivery=gzDeliveryOwner(input,map,controls,true);
+    admitted.activation=map.activation;admitted.sampleTime=1000;
+    auto field=input;field.menu->idroid=false;
+    auto closed=map;
+    closed.nativeMenuOpen=closed.nativeIdroidOpen=false;
+    closed.suspended=true;closed.reason=HeadCameraStop::rigFrameMismatch;
+    closed.rigRejectFlags=2;closed.rigAgeMs=30;
+    ++closed.menuGeneration;
+    expect(mayRetainGzMap(field,closed,controls,admitted,1145)&&!mayAcceptNewStereoPair(closed),
+        "native GZ close 1 to 2 retains the original 145 ms map without replacing its eyes");
+    map.menuGeneration=3;closed.menuGeneration=4;
+    expect(!mayRetainGzMap(field,closed,controls,admitted,1113),"a second close cannot reuse the first map");
+    admitted.delivery=gzDeliveryOwner(input,map,controls,true);
+    expect(mayRetainGzMap(field,closed,controls,admitted,1113)
+        &&mayRetainGzMap(field,closed,controls,admitted,1250)
+        &&!mayRetainGzMap(field,closed,controls,admitted,1251),
+        "native GZ close 3 to 4 covers the 113 ms gap and cannot renew the image deadline");
+    expect(!mayRetainGzMap(input,closed,controls,admitted,1113),
+        "a reopened terminal cannot inherit a field handoff");
+    for(int cause=0;cause<15;++cause){
+        auto image=admitted;auto camera=closed;
+        if(cause==0)image.sampleTime=0;
+        if(cause==1)image.sampleTime=1117;
+        if(cause==2)image.delivery.handheld=false;
+        if(cause==3)image.delivery={};
+        if(cause==4)image.activation++;
+        if(cause==5)camera.sourcePlayerOwner++;
+        if(cause==6)camera.sourceCamera++;
+        if(cause==7)camera.activation++;
+        if(cause==8)camera.rigRejectFlags=10;
+        if(cause==9)camera.rigAgeMs=151;
+        if(cause==10)camera.nativeMenuOpen=true;
+        if(cause==11)camera.nativeIdroidOpen=true;
+        if(cause==12)camera.menuGeneration=0;
+        if(cause==13)camera.suspended=false;
+        if(cause==14)image.delivery.menuGeneration=camera.menuGeneration;
+        expect(!mayRetainGzMap(field,camera,controls,image,1116),
+            "GZ stow refuses other images, clocks, cameras, rigs and menus");
+    }
+    for(int cause=0;cause<11;++cause){
+        auto sample=field;auto frame=controls;
+        if(cause==0)sample.enabled=false;
+        if(cause==1)sample.menu.reset();
+        if(cause==2)sample.menu->pause=true;
+        if(cause==3)sample.playerOwner++;
+        if(cause==4)sample.camera++;
+        if(cause==5)frame.referenceEpoch++;
+        if(cause==6)frame.presentationEpoch++;
+        if(cause==7)frame.loading=true;
+        if(cause==8)frame.nativeGamepad=true;
+        if(cause==9)frame.handheldMenus=false;
+        if(cause==10)frame.presentationFocused=false;
+        expect(!mayRetainGzMap(sample,closed,frame,admitted,1120),"GZ stow requires live input and tracking ownership");
+    }
+}
+static void testOpeningContinueHandoff(HeadCameraStatus delayedMismatch){
+    OpeningContinueHandoff handoff;
+    delayedMismatch.sourceCamera=11;delayedMismatch.sourcePlayerOwner=22;
+    auto status=delayedMismatch;
+    status.suspended=false;status.reason=HeadCameraStop::none;
+    handoff.observe(status,true,false,990);
+    expect(!handoff.mayRetain(delayedMismatch,1000,950),"hovering at the rack cannot retain a rejected rig");
+    handoff.observe(status,true,true,1000);
+    handoff.observe(status,true,true,1011);
+    handoff.observe(status,true,true,1022);
+    handoff.observe(status,true,false,1040);
+    status.suspended=true;status.reason=HeadCameraStop::rigFrameMismatch;
+    status.rigAgeMs=80;
+    handoff.observe(status,true,false,1117);
+    expect(handoff.mayRetain(status,1117,1028)&&!mayAcceptNewStereoPair(status),
+        "Continue can bridge the first 89 ms old title pair before the widget closes");
+    status.rigAgeMs=143;
+    expect(handoff.mayRetain(status,1170,1025)&&!handoff.mayRetain(status,1251,1180),
+        "the second title mismatch retains its 145 ms pair without renewing the confirmation");
+    expect(!handoff.mayRetain(status,1170,1171)&&!handoff.mayRetain(status,1170,919)
+        &&!handoff.mayRetain(status,999,980),"title retention rejects future, expired and reversed clocks");
+    auto other=status;++other.sourceCamera;
+    expect(!handoff.mayRetain(other,1170,1025),"a different native title camera cannot reuse the old stereo pair");
+    other=status;++other.sourcePlayerOwner;
+    expect(!handoff.mayRetain(other,1170,1025),"Continue cannot cross player ownership");
+    other=status;++other.activation;
+    expect(!handoff.mayRetain(other,1170,1025),"Continue cannot cross camera activations");
+    other=status;other.rigRejectFlags=1;
+    expect(!handoff.mayRetain(other,1170,1025),"an unrelated title rig rejection stays visible to diagnostics");
+    other=status;other.nativeMenuOpen=true;
+    expect(!handoff.mayRetain(other,1170,1025),"native menus cannot receive a title image");
+    handoff.observe(status,false,false,1171);
+    expect(!handoff.mayRetain(status,1172,1025),"losing tracking or leaving the title retires confirmation");
+}
+
+static bool validMoldedPart(const cabin_model::Mesh& mesh){
+    if(mesh.palette.empty()||mesh.indices.empty()||mesh.indices.size()%3||mesh.vertices.size()>65535)return false;
+    const auto vector=[](const float* v){return Vec3{v[0],v[1],v[2]};};
+    for(const auto& vertex:mesh.vertices){
+        const auto n=vector(vertex.normal);
+        const float sample=vertex.uv[0]*static_cast<float>(mesh.palette.size());
+        if(!near(dot(n,n),1.f)||!(sample>0&&sample<static_cast<float>(mesh.palette.size()))
+            ||!near(sample-std::floor(sample),.5f)||!(vertex.uv[1]>=0&&vertex.uv[1]<=1))return false;
+    }
+    for(size_t i=0;i<mesh.indices.size();i+=3){
+        const auto a=mesh.indices[i],b=mesh.indices[i+1],c=mesh.indices[i+2];
+        if(a>=mesh.vertices.size()||b>=mesh.vertices.size()||c>=mesh.vertices.size())return false;
+        const auto p=vector(mesh.vertices[a].position);
+        const auto u=vector(mesh.vertices[b].position)-p,v=vector(mesh.vertices[c].position)-p;
+        const Vec3 face{u.y*v.z-u.z*v.y,u.z*v.x-u.x*v.z,u.x*v.y-u.y*v.x};
+        if(!(dot(face,vector(mesh.vertices[a].normal))>0))return false;
+    }
+    return true;
+}
+
+static void testCameraReturn(){
+    const auto room=Pose{{0,.3826834f,0,.9238795f},{.22f,1.86f,.1f}};
+    for(size_t side:{0u,1u})for(bool overDeck:{false,true}){
+        CabinStudio studio;
+        std::array<StudioHand,2> hands{};
+        auto& hand=hands[side];hand.tracked=true;
+        const auto tick=[&](uint64_t at){return studio.update(true,true,{},room,hands,at);};
+        hand.grip=compose(room,Pose{{},studioCameraHome});
+        tick(100);hand.squeeze=1;tick(120);
+        expect(tick(460)->cameraHand==static_cast<int>(side),"Camera acquired for either handle");
+        if(overDeck){
+            const auto offCenter=Pose{{},{.483f,studioCameraHome.y,-1.141f}};
+            hand.grip=studioCameraPalm(compose(room,offCenter),side);
+        }
+        tick(510);tick(550);hand.squeeze=0;
+        auto settled=tick(570);
+        for(uint64_t at=586;at<=1146;at+=16)settled=tick(at);
+        const auto parked=relativePose(room,settled->camera);
+        expect(settled->cameraHand<0,"Camera released");
+        if(overDeck)expect(parked.position.x+studioCameraHalf.x<cabinNativePlayer.x-.060f,
+            "A camera dropped from the other side clears the tape player");
+        else expect(same(parked.position,studioCameraHome),
+            "Slow palm-centred returns settle onto the camera feet");
+        const auto layout=cabinDefaultLayout();
+        hand.grip=compose(room,relativePose(layout.room,layout.slot));
+        tick(1170);hand.squeeze=1;
+        expect(tick(1190)->cameraHand<0,"The camera cannot take the ejected tape grip");
+    }
+}
+static void testWorkbench(){
+    testCameraReturn();
+    namespace model=cabin_model;
+    expect(validMoldedPart(model::pistolHolster()),"Holster well, liner, mouth and fittings have outward-facing surfaces");
+    expect(validMoldedPart(model::instantCamera()),"Camera surfaces have finite outward normals, triangles and centred material samples");
+    expect(validMoldedPart(model::shutter())&&validMoldedPart(model::marker())&&validMoldedPart(model::markerBands()),
+        "Lens controls and marker have valid indexed surfaces");
+    expect(validMoldedPart(model::notepad())&&validMoldedPart(model::keycap())&&validMoldedPart(model::keyboard()),
+        "Pad leaves and key surfaces retain their bevels");
+    expect(validMoldedPart(model::tapeCorners())&&validMoldedPart(model::deckKey())
+        &&validMoldedPart(model::carrierGuides(0xffffffff))&&validMoldedPart(model::corners(studioPaperHalf(true),0xffffffff)),
+        "Tape guides, deck keys and print preview have valid surfaces");
+    ControllerFrame start;
+    TitlePanelRelease guard;
+    GamepadSample confirm;confirm.buttons=0x1000;
+    expect(!guard.consume(false,true,confirm)&&guard.consume(true,true,{})&&guard.consume(false,true,confirm)
+        &&guard.consume(false,true,{})&&!guard.consume(false,true,confirm),
+        "A native panel handoff waits for neutral before accepting a fresh Confirm");
+    expect(guard.consume(true,true,confirm)&&!guard.consume(false,false,confirm)&&!guard.consume(false,true,confirm),
+        "Leaving the title cannot carry the release guard into a different menu");
+    start.frontEnd=start.openingRoomRequested=start.openingBackend=true;
+    expect(!start.openingPropsActive&&!start.openingLayout.verified&&start.needsCabinAnchor(),
+        "The first native title sample can measure the bench before enabling any prop");
+    for(auto flag:{&ControllerFrame::loading,&ControllerFrame::authoredCamera,&ControllerFrame::avatarEditor,
+                    &ControllerFrame::scriptedDemo,&ControllerFrame::frontEnd,&ControllerFrame::openingBackend,
+                    &ControllerFrame::openingRoomRequested}){
+        auto interrupted=start;interrupted.*flag=!(interrupted.*flag);
+        expect(!interrupted.needsCabinAnchor(),"Only the actual requested physical title may bootstrap its anchor");
+    }
+    for(int tape:{1,2,4,5}){
+        OpeningSelector selector;
+        std::array<TrackedHand,2> hands{};
+        auto& hand=hands[tape%2];
+        hand.gripTracked=true;hand.grip=cabinTapeHomes()[tape];
+        OpeningNativeFocus focus{{2,5,6,4,7,8,0},6,0,true};
+        auto tick=[&](uint64_t now){return selector.update(true,true,false,{},hands,now,{},focus);};
+        auto frame=tick(100);
+        expect(frame.bench.nearTape[tape%2]==tape&&frame.bench.touchMask&&tick(110).bench.touchMask==0,
+            "A single reach identifies and cues the actual tape before grip");
+        hand.squeeze=1;tick(150);hand.grip=cabinSlotPose();tick(200);hand.squeeze=0;tick(250);
+        hand.trigger=1;
+        for(uint64_t time=300;time<=800;time+=50){
+            frame=tick(time);
+            expect(frame.pulse==OpeningPulse::none&&!frame.showNativeChoice,"Dropping a sensitive tape cannot issue a menu command");
+        }
+        expect(frame.bench.playReady&&frame.bench.inserted==tape,"Sensitive tape waits for PLAY on the observed title");
+        hand.grip=compose(frame.bench.player,Pose{{},cabinPlayKey});
+        auto finger=selector;
+        auto input=hands;
+        auto& index=input[tape%2];
+        index.trigger=0;index.indexTipTracked=true;index.grip.position={4,4,4};
+        index.indexTip=hand.grip.position;
+        expect(!finger.update(true,true,false,{},input,803,{},focus).bench.playPressed,
+            "An index already on PLAY at tracking recovery cannot press it");
+        index.indexTip=compose(hand.grip,Pose{{},{0,0,.026f}}).position;
+        finger.update(true,true,false,{},input,808,{},focus);index.indexTip=hand.grip.position;
+        const auto push=finger.update(true,true,false,{},input,813,{},focus);
+        expect(push.bench.playPressed&&push.bench.playTravel>0&&push.bench.hapticMask&&push.pulse==OpeningPulse::down,
+            "A fingertip can deliberately depress PLAY with the grip away from the deck");
+        frame=tick(820);
+        expect(frame.bench.nearPlay&&!frame.bench.playPressed&&frame.pulse==OpeningPulse::none,
+            "Carrying a held trigger onto PLAY cannot activate it");
+        auto interrupted=selector;auto changed=focus;changed.actions[1]=6;
+        interrupted.cancelRoute();
+        hand.trigger=0;tick(830);interrupted.update(true,true,false,{},hands,830,{},focus);
+        hand.trigger=1;frame=tick(850);
+        expect(frame.bench.playPressed&&frame.pulse==OpeningPulse::down,
+            "A fresh PLAY edge navigates from the currently observed row");
+        const auto cancelled=interrupted.update(true,true,false,{},hands,850,{},focus);
+        expect(!cancelled.bench.playReady&&cancelled.pulse==OpeningPulse::none&&!cancelled.showNativeChoice,
+            "A cancelled insertion cannot resume when the native panel closes");
+        if(tape==1||tape==2){
+            auto stale=selector;
+            const auto reject=stale.update(true,true,false,{},hands,865,{},changed);
+            expect(reject.blocked&&reject.pulse==OpeningPulse::none,"Changing an ambiguous action table interrupts a live direction pulse");
+        }
+        focus.row=static_cast<uint8_t>(tape);
+        expect(tick(1080).pulse==OpeningPulse::none,"A release sample separates title navigation and handoff");
+        frame=tick(1100);
+        expect(frame.showNativeChoice&&frame.pulse==OpeningPulse::none&&!tick(1120).showNativeChoice,
+            "Import, Online, Delete and Quit hand off exactly once and never send Confirm");
+    }
+    for(size_t side=0;side<2;++side){
+        const Pose prop{{0,.70710678f,0,.70710678f},{-.4f,.21f,-.8f}};
+        const auto socket=relativePose(prop,studioCameraPalm(prop,side));
+        expect(same(socket.position,side?studioCameraRightGrip:studioCameraLeftGrip)
+            &&rotate(socket.orientation,{0,-1,0}).z<-.96f&&rotate(socket.orientation,{0,0,-1}).y>.99f,
+            "Both camera palms put knuckles forward and index above the handle");
+        for(const bool photo:{true,false}){
+            const auto palm=studioPaperPalmTransition({},prop,photo,side,1.f);
+            const auto point=relativePose(prop,compose(palm,studioPaperContact(side)));
+            const auto half=studioPaperHalf(photo);
+            expect(same(point.position,{(side?1.f:-1.f)*(half.x-.006f),-half.y+.012f,0}),
+                "Both pinches land inside the lower corner without covering the centre");
+        }
+        for(const float face:{-1.f,1.f}){
+            CabinBenchFrame bench;bench.layout=cabinDefaultLayout();
+            auto& tape=bench.tapes[2];tape.hand=static_cast<int>(side);tape.state=CabinTapeState::held;
+            auto& grip=bench.grips[side];
+            grip.tapeInGrip={{},{.013f,-.022f,face*.009f}};grip.acquiredAt=100;
+            grip.palmInGrip=studioTapePalmInGrip(grip,side,400);
+            const auto solved=compose(prop,grip.palmInGrip);
+            joinCabinTape(tape,bench,solved);
+            const auto contact=cabinTapeContact(bench,side,prop,solved);
+            expect(same(tape.pose.position,compose(prop,grip.tapeInGrip).position)
+                &&same(rotate(tape.pose.orientation,{0,0,1}),rotate(prop.orientation,{0,0,1}))
+                &&contact.tape==2&&same(contact.correction.position,{})&&near(std::abs(contact.correction.orientation.w),1.f),
+                "A rolled cassette retains its chosen face without applying the pinch twice");
+        }
+        CabinStudio studio;
+        std::array<StudioHand,2> hands{};
+        auto& holding=hands[side];auto& free=hands[1-side];
+        holding.tracked=free.tracked=true;holding.grip.position=studioCameraHome;
+        uint64_t now=1000;
+        auto tick=[&](uint64_t step=20,uint64_t photo=0){
+            now+=step;return studio.update(true,true,{}, {},hands,now,photo);
+        };
+        auto frame=tick();
+        expect(frame->nearby[side]&&frame->nearby[side]->kind==CabinPropKind::camera
+            &&frame->touchMask&&!tick()->touchMask,"Camera reach has one matching hover cue per approach");
+        holding.squeeze=holding.trigger=1;tick();frame=tick(350);
+        expect(frame->cameraHand==static_cast<int>(side)&&!frame->shutter,
+            "A held trigger through pickup cannot issue a shutter request");
+        expect(!studioControlEnabled(*frame,StudioControl::print)&&!studioControlEnabled(*frame,StudioControl::freeze),
+            "An empty library or unsupported freeze cannot present a live key");
+        holding.trigger=0;tick();holding.trigger=1;frame=tick();
+        const auto shot=frame->shutter;
+        expect(shot==now&&frame->shutterDown&&tick(1200)->shutter==shot,"One shutter stroke takes one shot across the cooldown");
+        holding.trigger=0;frame=tick(20,121);
+        expect(frame->outputPaper&&near(frame->filmFeed,0)&&!frame->shutterDown,"Returning the shutter feeds a retained print");
+        const auto relative=[&]{return compose(inverse(frame->camera),frame->papers.back().pose).position;};
+        const float initial=relative().z;
+        holding.grip.position.z-=.12f;frame=tick(210);
+        expect(near(frame->filmFeed,.5f)&&relative().z<initial&&relative().z>studioCameraPrintPose.position.z,
+            "The film advances in the moving camera's local space");
+        frame=tick(210);
+        expect(same(relative(),studioCameraPrintPose.position),"The slot holds a fully extended print at the real pickup pose");
+        frame=tick(20,122);
+        holding.palmCorrection.position.x=.080f;
+        free.indexTipTracked=true;
+        const auto poke=[&](StudioControl control,float depth){
+            const auto key=studioControlPose(compose(holding.palmCorrection,frame->camera),control);
+            free.indexTip=compose(key,Pose{{},{0,0,depth}}).position;
+            frame=tick();
+        };
+        poke(StudioControl::back,0);
+        expect(frame->selectedPhoto==122&&frame->pressedControl<0,"Starting inside a camera button is harmless");
+        poke(StudioControl::back,.022f);poke(StudioControl::back,.002f);
+        expect(frame->selectedPhoto==121&&frame->review&&frame->pressedControl==static_cast<int>(StudioControl::back)
+            &&(frame->hapticMask&(1u<<(1-side))),"A free fingertip presses the rendered, corrected camera in either hand");
+        poke(StudioControl::next,.001f);
+        expect(frame->selectedPhoto==121,"Sliding a finger across the controls cannot change photos");
+        poke(StudioControl::erase,.023f);poke(StudioControl::erase,0);
+        expect(!frame->confirmPhoto&&frame->photos.size()==2,"A poke cannot even arm photo disposal");
+        poke(StudioControl::print,.020f);poke(StudioControl::print,.001f);poke(StudioControl::print,.001f);
+        expect(frame->papers.size()==3&&frame->papers.back().photo==121,"Resting on PRINT creates only one independent copy");
+        poke(StudioControl::next,.025f);free.tracked=false;tick();free.tracked=true;poke(StudioControl::next,0);
+        expect(frame->selectedPhoto==121,"Tracking recovery inside a key cannot issue the pending press");
+        holding.tracked=false;frame=tick();
+        expect(frame->cameraHand<0&&frame->hoverControl<0&&!frame->freezeRequested,"Camera loss releases both hand controls and freeze");
+    }
+    {
+        CabinStudio studio;std::array<StudioHand,2> hands{};
+        auto& camera=hands[1];camera.tracked=true;camera.grip.position=studioCameraHome;
+        const auto tick=[&](uint64_t at){return studio.update(true,true,{}, {},hands,at);};
+        tick(100);camera.squeeze=1;tick(110);tick(450);
+        camera.grip.position=studioNotesHome+Vec3{-.075f,.093f,-.043f}+studioCameraRightGrip;
+        tick(510);tick(550);camera.squeeze=0;tick(570);
+        hands[0].tracked=true;hands[0].grip.position=studioNotesHome;
+        const auto hover=tick(590);
+        const auto where=relativePose(hover->camera,hands[0].grip).position;
+        expect(std::abs(where.x)<studioCameraHalf.x&&std::abs(where.y)<studioCameraHalf.y+.035f
+            &&std::abs(where.z)<studioCameraHalf.z,"The pad is inside the dropped camera pickup margin");
+        expect(hover->nearby[0]&&hover->nearby[0]->kind==CabinPropKind::notes,"A direct touch of the pad wins the hover");
+        hands[0].squeeze=1;const auto note=tick(610);
+        expect(note->cameraHand<0&&note->papers.size()==1&&note->papers[0].hand==0,
+            "A nearby camera cannot steal a note peel");
+    }
+}
+
 int main(){
+    testWorkbench();
+    testOpticExposure();
+    {
+        std::array<int32_t,512> parents;
+        for(size_t i=0;i<parents.size();++i)parents[i]=static_cast<int32_t>(i)-1;
+        parents[10]=3;parents[8]=-1;parents[13]=6;parents[20]=12;
+        constexpr std::array<size_t,3> roots{1,4,12};
+        std::array<int,512> visits{};
+        rig::visitJointDescendants(parents,roots,[&](size_t i,size_t slot){visits[i]+=1+static_cast<int>(slot);});
+        for(size_t i=0;i<parents.size();++i){
+            int expected{};
+            if(std::find(roots.begin(),roots.end(),i)==roots.end()){
+                for(int ancestor=parents[i];ancestor>=0;ancestor=parents[ancestor]){
+                    const auto joint=std::find(roots.begin(),roots.end(),static_cast<size_t>(ancestor));
+                    if(joint!=roots.end()){expected=1+static_cast<int>(joint-roots.begin());break;}
+                }
+            }
+            expect(visits[i]==expected,"each native descendant uses exactly its nearest solved ancestor");
+        }
+    }
+
     {
         CabinRatSelectionContext c;
         c.freshFrame=c.ownedSelector=c.nativeCabin=c.cabinPlay=true;
@@ -160,6 +674,29 @@ int main(){
         expect(!readGzBasicAction(base,entity,read),"GZ action from a different entity cannot admit foot controls");
         put(basic+0x30,entity);put(basic,base+0x16d3050);
         expect(!readGzBasicAction(base,entity,read),"GZ binocular component cannot masquerade as the basic action owner");
+    }
+    {
+        std::array<unsigned char,138*32> records{};
+        for(int32_t i=0;i<138;++i){
+            const int32_t parent=i-1;
+            std::memcpy(records.data()+i*32,&parent,sizeof(parent));
+        }
+        Vec3 offset{-.26f,.0001f,0};
+        std::memcpy(records.data()+12*32+16,&offset,sizeof(offset));
+        unsigned reads{};
+        const auto read=[&](uintptr_t address,void* out,size_t size){
+            ++reads;
+            if(address!=0x1000||size!=records.size())return false;
+            std::memcpy(out,records.data(),size);return true;
+        };
+        GzHierarchy hierarchy;
+        expect(hierarchy.load(0x1000,read)&&reads==1&&hierarchy.parents[137]==136
+            &&same(hierarchy.records[12].translation,offset),"GZ reads the entire hierarchy and hand offsets once");
+        expect(!hierarchy.load(0,read)&&!hierarchy.load(0x2000,read),"GZ requires a readable hierarchy");
+        for(int32_t parent:{-2,12,13}){
+            std::memcpy(records.data()+12*32,&parent,sizeof(parent));
+            expect(!hierarchy.load(0x1000,read),"GZ rejects invalid, self and forward bone references");
+        }
     }
     {
         // A separate GZ entity and published body palette. The root is yawed
@@ -466,12 +1003,33 @@ int main(){
         expect(nativeIdroidRecoveryForTutorialMode(17)==NativeIdroidRecovery::refuse
             &&nativeIdroidRecoveryForTutorialMode(std::numeric_limits<unsigned>::max())==NativeIdroidRecovery::refuse,
             "unrecognized tutorial values cannot authorize forced terminal recovery");
+        expect(nativeIdroidStowRecovery(0,std::nullopt)==NativeIdroidRecovery::refuse
+            &&nativeIdroidStowRecovery(16,std::nullopt)==NativeIdroidRecovery::refuse
+            &&nativeIdroidStowRecovery(std::nullopt,true)==NativeIdroidRecovery::refuse,
+            "a failed closing or tutorial read cannot authorize automatic or held-Back stow");
+        expect(nativeIdroidStowRecovery(0,true)==NativeIdroidRecovery::ordinary
+            &&nativeIdroidStowRecovery(10,false)==NativeIdroidRecovery::requestedStow,
+            "a verified live lesson still permits deliberate stow");
+        expect(nativeIdroidStowResult(0,"requested",false)==NativeIdroidStowResult::requested
+            &&nativeIdroidStowResult(0,"requested",true)==NativeIdroidStowResult::requested
+            &&nativeIdroidStowResult(0,"completed guide closed",true)==NativeIdroidStowResult::completedGuide,
+            "ordinary stow and an acknowledged completed guide are distinct outcomes");
+        for(const auto* reply:{"unknown owner","different owner","waiting player owner",
+                "already closed or overlay","","requested later","completed guide closed "})
+            expect(nativeIdroidStowResult(0,reply,true)==NativeIdroidStowResult::refused,
+                "a successful Lua call without a close command cannot arm Help or release restrictions");
+        expect(nativeIdroidStowResult(0,"completed guide closed",false)==NativeIdroidStowResult::refused
+            &&nativeIdroidStowResult(1,"requested",true)==NativeIdroidStowResult::refused
+            &&nativeIdroidStowResult(-1,"completed guide closed",true)==NativeIdroidStowResult::refused
+            &&nativeIdroidStowResult(0,std::string_view{"requested\0",10},true)==NativeIdroidStowResult::refused,
+            "stow requires a successful exact reply from an eligible request");
         expect(nativeIdroidTutorialPauseReleaseAllowed(0,false,false,false),
             "an inactive tutorial may release its retained own pause");
         for(unsigned mode=1;mode<=16;++mode){
             expect(nativeIdroidTutorialPauseReleaseAllowed(mode,false,true,true),
                 "explicit native closing may release only the active lesson's own pause");
             expect(!nativeIdroidTutorialPauseReleaseAllowed(mode,false,false,true)
+                &&!nativeIdroidTutorialPauseReleaseAllowed(mode,false,std::nullopt,true)
                 &&!nativeIdroidTutorialPauseReleaseAllowed(mode,false,true,false),
                 "active lessons retain their pause without both explicit stow and native closing");
         }
@@ -691,6 +1249,27 @@ int main(){
             &&!raw.hands[1].gripTracked&&!raw.hands[1].aimTracked,"both idle hands stay visible without granting raw tracking authority");
         const auto passive=passiveControllerFrame(raw,1,4);
         expect(!passive.presentationFocused&&passive.presentationEpoch==5,"passive XR input explicitly withdraws presentation focus");
+        ControllerFrame bodyView;
+        bodyView.fullBody=true;bodyView.anatomicalBodyCamera=true;bodyView.playerPosture=PlayerPosture::standing;
+        expect(!bodyView.drawsFullBody(),"a full-body request cannot display an inferred body without tracking");
+        bodyView.nativePostureIk=true;bodyView.presentationFocused=true;
+        expect(bodyView.drawsFullBody()&&!passiveControllerFrame(bodyView,1,1).drawsFullBody(),
+            "native posture IK is eligible on a focused field skin and withdraws with focus");
+        bodyView.nativePostureIk=false;
+        bodyView.trackedUpperBody.emplace();
+        expect(bodyView.drawsFullBody(),"tracked standing body can be drawn");
+        bodyView.playerPosture=PlayerPosture::unknown;
+        expect(!bodyView.drawsFullBody()&&bodyView.trackedUpperBody,
+            "unknown field posture cannot expose legs during a crawl transition");
+        bodyView.playerPosture=PlayerPosture::prone;
+        expect(!bodyView.drawsFullBody()&&bodyView.trackedUpperBody&&bodyView.anatomicalBodyCamera,
+            "native crawl hides only visible body while tracking and camera fit continue");
+        bodyView.playerPosture=PlayerPosture::crouched;bodyView.fullBody=false;
+        expect(!bodyView.drawsFullBody()&&bodyView.trackedUpperBody&&bodyView.anatomicalBodyCamera,
+            "arms-only preference changes presentation without disabling tracking or eye anchoring");
+        const auto passiveBody=passiveControllerFrame(bodyView,2,4);
+        expect(!passiveBody.trackedUpperBody&&passiveBody.anatomicalBodyCamera,
+            "focus loss discards body tracking while preserving camera policy");
         StationaryBodyState stop;
         expect(!stop.update(true,{},100,key)&&!stop.update(true,{},200,key),"a cold stationary body does not invent prior movement");
         expect(!stop.update(true,{.03f,0,0},220,key),"native movement arms alignment without moving the pose");
@@ -748,6 +1327,42 @@ int main(){
         expect(worldMarkerVisible(HudMode::full,false,1),"enemy toggle preserves native waypoint labels");
         expect(!worldMarkerVisible(HudMode::binocularsOnly,true,1),"enemy toggle does not enable every world HUD layer");
         expect(!worldMarkerVisible(HudMode::off,true,0),"HUD Off also disables world enemy labels");
+    }
+    {
+        constexpr uintptr_t owner=0x54000;
+        GzHomingState saved;
+        saved.parameters={150,100,2,.3f,.4f};saved.scan={0,1};
+        saved.viewport=0x80000;saved.camera=0x90000;
+        bool partial=false;
+        auto read=[&](uintptr_t at,void* out,size_t bytes){
+            if(at!=owner+0x778||bytes!=sizeof(saved))return false;
+            std::memcpy(out,&saved,partial?bytes-1:bytes);return !partial;
+        };
+        auto state=readGzHomingState(owner,read);
+        expect(state&&state->parameters==saved.parameters&&state->scan==saved.scan
+            &&state->camera==saved.camera&&state->viewport==saved.viewport,"GZ recon retains both views and every native scan value");
+        partial=true;
+        expect(!readGzHomingState(owner,read),"partial GZ recon reads never authorize a native override or restoration");
+        partial=false;saved.camera=0;
+        expect(!readGzHomingState(owner,read),"a missing GZ camera cannot start a visibility query");
+        const GzReconSession first{owner,10,20,30};
+        expect(first.matches(first)&&!GzReconSession{}.matches(first)&&!first.matches({owner+8,10,20,30})
+            &&!first.matches({owner,11,20,30})&&!first.matches({owner,10,21,30})&&!first.matches({owner,10,20,31}),
+            "only a continuing GZ query may reuse character visibility and radio results");
+        GzReconPoints points;
+        std::array<GzReconPoints::Point,2> data{GzReconPoints::Point{{1,2,3},1},GzReconPoints::Point{{4,5,6},1}};
+        unsigned calls=0;
+        auto load=[&](uintptr_t at,void* out,size_t bytes){
+            ++calls;
+            if(at!=0x14000||bytes!=sizeof(data))return false;
+            std::memcpy(out,data.data(),bytes);return !partial;
+        };
+        expect(points.load(0x14000,2,load)&&points.values[1].position.z==6&&calls==1,
+            "GZ reads the whole native marker point list together with its float4 stride");
+        partial=true;
+        expect(!points.load(0x14000,2,load)&&!points.load(0x14000,0,load)
+            &&!points.load(0x14000,257,load)&&!points.load(0,2,load)&&calls==2,
+            "an unreadable, empty or oversized GZ target list cannot contribute an aim point");
     }
     {
         ReconDwell dwell;constexpr uint16_t person=42,other=43;
@@ -1016,6 +1631,31 @@ int main(){
         expect(near(snap.update(-1,0,true),.523598776f),"left flick turns left after centering");
     }
     {
+        expect(crouchedMoveAxis({})==std::array<float,2>{},"crouch release publishes an exactly neutral stick");
+        FootReleaseStop stop;
+        expect(near(stop.movementScale(1,true,false,50,.04f),1.f),"neutral alone cannot suppress native motion");
+        expect(near(stop.movementScale(1,true,true,100,.04f),1.f),"held locomotion retains its native step");
+        expect(near(stop.movementScale(1,true,false,105,.04f),1.f)
+            &&near(stop.movementScale(1,true,false,115,.05f),.5f)
+            &&near(stop.movementScale(1,true,false,130,.02f),0.f),"released steps share one native stopping allowance");
+        expect(near(stop.movementScale(1,true,true,140,.02f),1.f),"a new direction immediately restores control");
+        expect(near(stop.movementScale(2,true,false,145,.04f),1.f),"a new player cannot inherit a release");
+        stop.movementScale(2,true,true,150,.04f);
+        expect(near(stop.movementScale(2,false,false,155,.04f),1.f)
+            &&near(stop.movementScale(2,true,false,160,.04f),1.f),"focus loss retires the stop state");
+        expect(crouchedMoveAxis({0,.35f})==std::array{0.f,.35f},"the observed crouch creep input remains reachable");
+        expect(near(crouchedMoveAxis({0,.45f})[1],.36f),"small crouch pushes stay near the native creep range");
+        const auto diagonal=crouchedMoveAxis({.27f,-.36f});
+        expect(near(diagonal[0],.216f)&&near(diagonal[1],-.288f),"crouch response preserves diagonal bearing");
+        expect(crouchedMoveAxis({-.8f,0})==std::array{-.8f,0.f}
+            &&crouchedMoveAxis({1,1})==std::array{1.f,1.f},"deliberate high crouch input keeps native gait");
+        float previous{};
+        for(int n=0;n<=100;++n){
+            const float input=static_cast<float>(n)/100;
+            const float magnitude=crouchedMoveAxis({0,input})[1];
+            expect(magnitude>=previous&&magnitude<=input+.00001f,"crouch response stays monotonic without amplifying input");
+            previous=magnitude;
+        }
         RigLocomotion movement;
         const GamepadSample up{0,0,0,18000,27000,0,30000},down{0,255,0,18000,27000,0,-30000};
         expect(movement.update(up,true,100).gamepad.buttons==0,"a held vertical stick cannot run on gameplay activation");
@@ -1436,6 +2076,18 @@ int main(){
             "close binocular glass remains live; near-plane clipping confines its pixels");
         expect(!binocularEyeVisible(aimed.pose,compose(aimed.pose.rightEyepiece,Pose{{},{0,0,-.1f}})),
             "a reversed binocular has no image through its front");
+        const auto visibleAt=[&](Vec3 centre){
+            auto test=aimed.pose;test.rightEyepiece=Pose{{},centre};
+            return binocularLensInView(test,EyeView{{},{-.4f,.7f,.6f,-.5f}});
+        };
+        expect(visibleAt({0,0,-.6f})&&visibleAt({.3f,0,-.5f})&&!visibleAt({-.3f,0,-.5f}),
+            "a carried lens respects asymmetric display edges without a proximity cutoff");
+        expect(visibleAt({.5f*std::tan(.7f)+.01f,0,-.5f})&&!visibleAt({.5f*std::tan(.7f)+.04f,0,-.5f}),
+            "a partly visible rim still requests the lens draw");
+        expect(!visibleAt({0,-.4f,-.4f})&&!visibleAt({0,.4f,-.4f})&&!visibleAt({0,0,.2f}),
+            "a lens entirely above, below or behind an eye needs no extra scene");
+        expect(!binocularEyeVisible(aimed.pose,compose(aimed.pose.rightEyepiece,Pose{{},{.2f,0,.01f}})),
+            "a grazing angle rejected by the portal shader needs no extra scene");
     }
     const auto originalHead=physicalHead;const auto originalViews=physicalViews;
     expect(validateBinocularViews(aimed,physicalHead,physicalViews),
@@ -1590,6 +2242,250 @@ int main(){
         expect(!pointThrow(palm,{},{}),"zero native grenade speed cannot create a bogus arc");
         expect(!pointThrow(palm,{},Vec3{0,std::numeric_limits<float>::quiet_NaN(),0}),"invalid grenade velocity is rejected");
         expect(!pointThrow(Pose{{0,0,0,0},{}},{},Vec3{1,0,0}),"invalid hand transform is rejected for throwing");
+    }
+    {
+        const MountedReceiver hip{Pose{{},{0,.9f,0}},17,871,DrawSlot::hip};
+        std::array<MountedReceiver,6> mounts{hip};
+        ReceiverContact grab;
+        expect(grab.update(mounts,hip.world.position,false,875,100).pulse,"touching the native receiver cues once");
+        for(uint64_t ms=300;ms<1099;ms+=200)grab.update(mounts,{0,.9f,.12f},false,875,ms);
+        auto picked=grab.update(mounts,{0,.9f,.12f},true,875,1099);
+        expect(picked.acquired&&picked.acquired->model==17&&picked.waiting,"receiver contact grace preserves exact identity");
+        expect(grab.update(mounts,{},true,875,1200).waiting,"old equipped gun stays lowered during selection");
+        expect(!grab.update(mounts,{},true,871,1250).waiting,"native selected resource hands off to the ready animation");
+        const Pose palm{{},{.01f,.91f,0}}, moved{{0,.70710678f,0,.70710678f},{.07f,.98f,-.06f}};
+        ReceiverContact handgun;
+        std::array<MountedReceiver,6> sidearms{};
+        sidearms[2]={hip.world,97,875,DrawSlot::sidearm,true};
+        handgun.update(sidearms,palm.position,false,871,100);
+        const auto squeezed=handgun.update(sidearms,palm.position,true,871,120);
+        expect(squeezed.acquired&&!squeezed.equip&&squeezed.waiting,"the sidearm stays in its holster on squeeze");
+        sidearms[2].world.position.z+=.2f;
+        auto atHip=palm.position;atHip.z+=.2f;
+        const auto stayed=handgun.update(sidearms,atHip,true,871,1400);
+        expect(stayed.waiting&&!stayed.equip,"walking with the receiver maintains the grab indefinitely");
+        atHip.y+=.09f;
+        const auto cleared=handgun.update(sidearms,atHip,true,871,1440);
+        expect(cleared.equip&&cleared.equip->equipment==875&&!handgun.update(sidearms,atHip,true,875,1480).waiting,
+            "lifting the sidearm selects the exact native weapon once");
+        const ReceiverPull pull{hip,palm,100};
+        const auto pulled=pulledReceiver(pull,moved,hip.world,200);
+        expect(pulled&&same(compose(inverse(moved),*pulled).position,compose(inverse(palm),hip.world).position),
+            "the same receiver contact stays in the palm throughout the draw");
+        expect(!pulledReceiver(pull,moved,moved,200)&&!pulledReceiver(pull,moved,hip.world,401),
+            "a native mount change or expired draw returns animation ownership");
+        DeviceHolster device;
+        device.update(1,hip.world,{},palm,false,10);
+        auto reached=device.update(1,hip.world,{},palm,true,20);
+        expect(reached.ownsHand&&reached.palmFromDevice&&!reached.equip,"squeeze takes the actual device at its current pose");
+        auto walking=hip.world;walking.position.z+=.5f;auto carried=palm;carried.position.z+=.5f;
+        expect(!device.update(1,walking,{},carried,true,30).equip,"walking with the hand on the device does not pull it out");
+        carried.position.y+=.09f;
+        expect(device.update(1,walking,{},carried,true,40).equip&&!device.update(1,walking,{},carried,true,50).equip,
+            "pulling from the moving mount requests the native function only once");
+        expect(!device.update(1,std::nullopt,{},palm,true,60).ownsHand&&!device.update(1,hip.world,{},palm,true,70).ownsHand,
+            "tracking recovery while squeezed cannot reacquire a device");
+        PouchContents contents{};
+        contents[11]={492,Pose{{},{.1f,1.f,0}}};
+        PouchDraw pouch;
+        const auto pocket=contents[11].world;
+        auto hand=pocket;hand.position.z-=.18f;
+        pouch.update(contents,pocket,true,false,100);
+        expect(pouch.update(contents,pocket,true,true,110).held.has_value(),"grab occupied item subindex");
+        const auto carrying=pouch.update(contents,hand,true,true,120);
+        expect(carrying.held&&carrying.held->equipment==492,"keep original item during pull");
+        expect(pouch.update(contents,hand,true,false,130).equip==11,"release outside requests exact item");
+        pouch.update(contents,pocket,true,false,140);
+        pouch.update(contents,pocket,true,true,150);
+        pouch.update(contents,hand,true,true,160);
+        expect(!pouch.update(contents,pocket,true,false,170).equip,"returning to pouch cancels equip");
+        pouch.update(contents,pocket,true,true,180);
+        contents[11].equipment=451;
+        expect(!pouch.update(contents,hand,true,false,190).equip,"inventory replacement cancels stale draw");
+        // PouchDraw honors GearContact's 1-second grace window within 15 cm.
+        PouchDraw gracePouch;
+        auto drifted=pocket;drifted.position.z-=.10f;
+        expect(gracePouch.update(contents,pocket,true,false,1000).pulse,"touching a pouch emits a haptic cue");
+        for(uint64_t t=1100;t<=1400;t+=100)gracePouch.update(contents,drifted,true,false,t);
+        expect(gracePouch.update(contents,drifted,true,true,1500).held.has_value(),
+            "squeezing within 1 second and 15 cm after touch grabs the pouch item");
+        // ReceiverContact keeps waiting when grabbing an already-selected stowed weapon.
+        ReceiverContact stowedGrab;
+        const std::array<MountedReceiver,6> stowedMounts{MountedReceiver{Pose{{},{0,0,0}},0x1234,871,DrawSlot::hip,false}};
+        stowedGrab.update(stowedMounts,{0,0,0},false,871,2000,false);
+        const auto grabbed=stowedGrab.update(stowedMounts,{0,0,0},true,871,2020,false);
+        expect(grabbed.waiting&&grabbed.allowReady,"a selected lowered weapon needs Ready while waiting for the handoff");
+        expect(stowedGrab.update(stowedMounts,{0,0,0},true,871,2040,false).waiting,
+            "stowed receiver pull stays active until native weaponReady is true");
+        expect(!stowedGrab.update(stowedMounts,{0,0,0},true,871,2060,true).waiting,
+            "stowed receiver pull ends once native weaponReady is confirmed");
+        ReceiverContact changing;
+        changing.update(stowedMounts,{},false,873,2100,false);
+        const auto request=changing.update(stowedMounts,{},true,873,2120,false);
+        const auto wrong=changing.update(stowedMounts,{},true,875,2140,false);
+        const auto exact=changing.update(stowedMounts,{},true,871,2160,false);
+        expect(request.equip&&!request.allowReady&&wrong.waiting&&!wrong.allowReady,
+            "Ready cannot leak to the previous or unrelated weapon");
+        expect(exact.waiting&&exact.allowReady&&!exact.equip&&
+            !changing.update(stowedMounts,{},true,871,2180,true).waiting,
+            "exact selection admits Ready without issuing a second equipment request");
+        // Right-hand cancel preserves a pending left-hand item pouch equip.
+        cancelBodyDraw();
+        requestBodyDraw({DrawSlot::item,1,1,3000,492,3});
+        requestBodyDraw({DrawSlot::hip,1,1,3000,871,-1});
+        cancelBodyDraw(true);
+        const auto remainingDraw=takeBodyDraw();
+        expect(remainingDraw&&remainingDraw->slot==DrawSlot::item&&remainingDraw->expectedEquipment==492,
+            "right-hand body draw cancel preserves pending left-hand item pouch equip");
+        expect(!takeBodyDraw(),"right-hand draw was cancelled cleanly");
+        BodyDraw draw;
+        ControlBindings bindings;
+        std::istringstream config("[settings]\nbody_draw=1\n");
+        expect(bindings.load(config).empty(),"enable body draws in the effective controls");
+        draw.configure(bindings);
+        const std::array<Vec3,4> anchors{{{-.24f,-.51f,-.02f},{.19f,-.12f,.12f},
+                                         {.30f,-.39f,-.15f},{.23f,-.53f,.03f}}};
+        for(size_t i=0;i<anchors.size();++i){
+            const auto point=anchors[i],drawn=point+Vec3{0,0,-.10f};
+            draw.update(true,false,point,1,2);
+            expect(!draw.update(true,true,point,1,2).draw,"squeezing in a holster starts a draw");
+            expect(draw.update(true,true,drawn,1,2).draw==static_cast<DrawSlot>(i),"drawing selects the matching slot");
+            expect(!draw.update(true,true,drawn,1,2).draw,"a held grip cannot repeat a draw");
+        }
+        const Vec3 restingGrip{.2f,-.2f,-.1f},pulledGrip{.2f,-.2f,-.25f};
+        draw.update(true,false,anchors[2],1,2,restingGrip);
+        expect(!draw.update(true,true,anchors[1],1,2,restingGrip).draw,
+               "native long-gun Ready cannot complete a stationary sidearm pull");
+        expect(draw.update(true,true,anchors[1],1,2,pulledGrip).draw==DrawSlot::sidearm,
+               "physical pull preserves sidearm contact from the last neutral frame");
+        draw.update(true,false,anchors[0],1,2);draw.update(true,true,anchors[0],1,2);
+        draw.update(false,true,anchors[0],1,2);
+        expect(!draw.update(true,true,anchors[1],1,3).draw,"tracking recovery requires a new grip");
+    }
+    {
+        HandThrow gesture;
+        HandThrowInput in{true,false,true,11,1,0,100,{}};
+        gesture.update(in);in.grip=true;in.ms=110;
+        expect(gesture.update(in).selectSupport,"grabbing the pouch requests the native support slot");
+        in.ms=205;gesture.update(in);in.ms=225;
+        expect(!gesture.update(in).fire,"a placement or missing item cannot be thrown");
+        in.item=7;in.ms=240;
+        expect(gesture.update(in).ready,"a selected native throwable is held after the pouch grab");
+        in.atPouch=false;in.hand.z=-.09f;in.ms=270;gesture.update(in);
+        in.grip=false;in.hand.z=-.18f;in.ms=300;
+        const auto release=gesture.update(in);
+        expect(release.releaseVelocity&&release.releaseVelocity->z < -1.f&&!release.fire,
+            "opening a swinging hand publishes the measured release before native fire");
+        in.ms=345;expect(!gesture.update(in).fire,"a hand release waits for its own skin publication");
+        in.publishedRelease=release.releaseId;in.ms=365;
+        expect(gesture.update(in).fire,"the matched release generates a native throw without a trigger press");
+        in.item=8;in.ms=370;expect(!gesture.update(in).fire,"changing the held resource cancels the throw");
+        in.grip=true;in.atPouch=true;in.ms=375;gesture.update(in);
+        in.grip=false;in.ms=400;expect(!gesture.update(in).releaseVelocity,"slow release cancels");
+        in.grip=true;in.ms=430;gesture.update(in);
+        in.epoch++;in.grip=false;in.hand.x=1;in.ms=450;
+        expect(!gesture.update(in).releaseVelocity,"a tracking-space change cannot fling a throwable");
+        in.grip=true;in.ms=470;gesture.update(in);
+        in.grip=false;in.ms=490;in.hand.z-=.08f;
+        const auto delayed=gesture.update(in);
+        in.publishedRelease=delayed.releaseId;
+        for(int i=0;i<15;++i){in.ms+=40;gesture.update(in);}
+        const auto waiting=gesture.update(in);
+        expect(waiting.releaseVelocity&&!waiting.fire,"a delayed native projectile retains the hand trajectory without repeating the trigger");
+        in.consumedRelease=delayed.releaseId;in.ms+=15;
+        expect(!gesture.update(in).ownsHand,"native projectile consumption ends exactly its own release");
+        in.grip=true;in.atPouch=true;in.ms+=15;gesture.update(in);
+        in.ms+=29;gesture.update(in);
+        in.ms+=1;in.hand.z-=.045f;gesture.update(in);
+        in.ms+=15;in.grip=false;in.hand.z-=.03f;
+        const auto bunched=gesture.update(in);
+        expect(bunched.releaseVelocity&&bunched.releaseVelocity->z<-.9f,
+            "a late controller pose still throws when the swing across consecutive poses is plausible");
+    }
+    {
+        const ThrowPocket magazine{349,1},stun{374,0};
+        const auto item=[](unsigned id){return (uint64_t(id)<<37)|0x4000000000004ull;};
+        expect(magazine.throwable()&&stun.throwable()&&!ThrowPocket{395,4}.throwable()
+            &&!ThrowPocket{349,8}.throwable()&&!ThrowPocket{484,3}.throwable()&&!ThrowPocket{405,3}.throwable(),
+            "only known throwable Support pockets, never placements or Items");
+        HandThrow gesture;
+        HandThrowInput in{true,false,false,11,1,item(374),100,{}};
+        gesture.update(in);
+        in.grip=true;in.pocket=magazine;in.selected=stun;
+        for(int i=0;i<12;++i){
+            in.ms+=20;
+            const auto grab=gesture.update(in);
+            expect(!gesture.active()&&!grab.selectSupport&&!grab.fire,"inspection stays in pouch ownership");
+        }
+        auto cancelled=gesture;
+        auto drop=in;drop.grip=false;drop.ms+=20;drop.linearVelocity=Vec3{0,0,-6};
+        expect(!cancelled.update(drop).ownsHand,"stationary hand cannot throw on velocity alone");
+        cancelled=gesture;
+        drop.hand.z=-.02f;
+        expect(!cancelled.update(drop).releaseVelocity,"gentle pocket release selects without throwing");
+        for(int i=0;i<2;++i){in.ms+=20;in.hand.z-=.04f;gesture.update(in);}
+        in.ms+=20;in.hand.z-=.04f;in.grip=false;
+        auto returned=in;returned.pocket={};
+        cancelled=gesture;
+        expect(!cancelled.update(returned).releaseVelocity,"returning to the pouch cancels an active swing");
+        auto wrong=in;wrong.pocket=stun;cancelled=gesture;
+        expect(!cancelled.update(wrong).ownsHand,"changed pocket cannot inherit the swing");
+        cancelled=gesture;wrong=in;wrong.linearVelocity=Vec3{0,0,3};
+        const auto bad=cancelled.update(wrong);
+        expect(bad.releaseVelocity&&std::abs(bad.releaseVelocity->z+2.f)<.001f,"reject inconsistent XR velocity");
+        in.linearVelocity=Vec3{0,0,-2.5f};
+        const auto released=gesture.update(in);
+        expect(released.releaseVelocity&&released.releaseVelocity->z<-2.f&&!released.ready
+            &&!released.fire&&!released.selectSupport,"capture exact pocket launch without firing the previous item");
+        in.pocket={};in.publishedRelease=released.releaseId;
+        in.ms+=40;in.item=item(349);
+        expect(!gesture.update(in).ready,"right model alone cannot confirm the subindex");
+        in.ms+=40;in.selected=magazine;in.item=item(374);
+        expect(!gesture.update(in).ready,"right subindex alone cannot confirm the model");
+        auto timeout=gesture;auto other=in;
+        for(int i=0;i<18;++i){other.ms+=50;expect(!timeout.update(other).fire,"unmatched weapon timeout");}
+        other.item=item(349);other.ms+=10;
+        expect(!timeout.update(other).ownsHand,"a late selection cannot revive the throw");
+        auto interrupted=gesture;other=in;other.eligible=false;other.ms+=5;
+        expect(!interrupted.update(other).ownsHand,"tracking interruption clears the pocket release");
+        in.ms+=30;in.item=item(349);
+        expect(gesture.update(in).ready,"matching held model and native pocket can Ready");
+        auto joining=gesture;auto gap=in;
+        gap.poseGap=true;gap.eligible=false;gap.item=0;gap.ms+=20;
+        const auto paused=joining.update(gap);
+        expect(paused.ownsHand&&!paused.ready&&!paused.fire&&paused.releaseId==released.releaseId,
+            "an unjoined pose never triggers or readies the weapon");
+        for(int i=0;i<6;++i){
+            auto stopped=joining;auto cancel=in;cancel.ms+=50;
+            switch(i){
+            case 0:cancel.owner++;break;
+            case 1:cancel.epoch++;break;
+            case 2:cancel.selected=stun;break;
+            case 3:cancel.item++;break;
+            case 4:cancel.grip=true;break;
+            case 5:cancel=gap;cancel.ms+=81;break;
+            }
+            expect(!stopped.update(cancel).ownsHand,"lost continuity cancels the pending swing");
+            cancel=in;cancel.ms+=130;
+            expect(!stopped.update(cancel).ownsHand,"the old pocket cannot fire after recovery");
+        }
+        auto recovered=in;recovered.ms+=50;
+        expect(joining.update(recovered).ready,"same owner, model, slot and hand reacquired");
+        for(int i=0;i<4;++i){recovered.ms+=40;expect(!joining.update(recovered).fire,"fresh Ready interval");}
+        recovered.ms+=20;
+        const auto resumed=joining.update(recovered);
+        expect(resumed.pulse&&resumed.fire&&resumed.releaseId==released.releaseId
+            &&resumed.releaseVelocity&&resumed.releaseVelocity->z==released.releaseVelocity->z,
+            "rejoin preserves the swing without replaying input from the gap");
+        gap.ms=recovered.ms+6;expect(!joining.update(gap).ownsHand,"never queue a second throw after trigger");
+        in.ms+=90;expect(!gesture.update(in).fire,"allow the native draw to finish");
+        in.ms+=90;in.publishedRelease=0;expect(!gesture.update(in).fire,"require the captured generation");
+        in.ms+=15;in.publishedRelease=released.releaseId;
+        const auto launch=gesture.update(in);
+        expect(launch.fire&&launch.pulse&&launch.releaseId==released.releaseId&&launch.releaseVelocity
+            &&launch.releaseVelocity->z==released.releaseVelocity->z,"one preserved grip release");
+        in.ms+=10;in.consumedRelease=launch.releaseId;
+        expect(!gesture.update(in).ownsHand,"native consumption releases gesture ownership");
     }
 
     const EyeFov asymmetric{-0.8f,0.9f,0.75f,-0.7f};
@@ -1791,6 +2687,7 @@ int main(){
     expect(!readyEyePair(pair,5,110),"old activation cannot survive recenter");
     expect(!readyEyePair(pair,4,251),"stale incoming eye images cannot be admitted");
     expect(!readyEyePair(pair,4,400,501),"new-source admission cannot request unbounded freshness");
+    testStereoDelivery(pair);
     AcceptedStereoFrame displayed;
     expect(!displayed.presentable(7,4,110),"no accepted image cannot become a stall fallback");
     expect(displayed.accept(pair,7,4,110),"a fresh joined stereo transaction is accepted");
@@ -1818,7 +2715,63 @@ int main(){
         expect(!mayReprojectAcceptedStereo(lost),"an inactive camera cannot revive stereo after tracking loss");
     }
     HeadCameraStatus delayedMismatch{};delayedMismatch.active=true;delayedMismatch.suspended=true;
+    for(auto reason:{HeadCameraStop::staleRig,HeadCameraStop::awaitingRig}){
+        delayedMismatch.reason=reason;
+        expect(mayPresentPendingMenu(delayedMismatch,true,true)&&!mayAcceptNewStereoPair(delayedMismatch),
+            "a tracked pending menu stays visible while waiting for the first admitted rig");
+        expect(!mayPresentPendingMenu(delayedMismatch,false,true)&&!mayPresentPendingMenu(delayedMismatch,true,false),
+            "a delayed skin cannot recall a menu after gameplay starts or tracking is lost");
+    }
     delayedMismatch.reason=HeadCameraStop::rigFrameMismatch;delayedMismatch.activation=4;
+    expect(!mayPresentPendingMenu(delayedMismatch,true,true),"a mismatched rig cannot revive the pending menu");
+    delayedMismatch.rigRejectFlags=2;delayedMismatch.rigAgeMs=95;
+    expect(mayReprojectAcceptedStereo(delayedMismatch,true)&&!mayReprojectAcceptedStereo(delayedMismatch)
+        &&!mayAcceptNewStereoPair(delayedMismatch),"the title close tick can finish its exact admitted stereo pair");
+    testOpeningContinueHandoff(delayedMismatch);
+    testGzIdroidStowHandoff();
+    {
+        GzWeaponHandoff handoff;
+        auto status=delayedMismatch;status.sourceCamera=11;status.sourcePlayerOwner=22;
+        GzInputState input{true,11,22,GzMenuState{},true};
+        handoff.observe(input,status,true,false,1000);
+        expect(!handoff.mayRetain(status,1000,960),"a GZ pose mismatch alone cannot authorize retention");
+        handoff.observe(input,status,true,true,1011);
+        status.rigAgeMs=58;
+        expect(handoff.mayRetain(status,1100,976)&&!mayAcceptNewStereoPair(status),
+            "GZ draw can retain the admitted 124 ms pair without admitting a mismatched skin");
+        for(auto flags:{1u,3u,4u,6u,10u}){
+            auto rejected=status;rejected.rigRejectFlags=flags;
+            expect(!handoff.mayRetain(rejected,1100,976),"GZ weapon motion cannot bridge other rejection flags");
+        }
+        auto other=status;other.sourcePlayerOwner++;
+        expect(!handoff.mayRetain(other,1100,976),"GZ cannot retain another player's image");
+        other=status;other.sourceCamera++;
+        expect(!handoff.mayRetain(other,1100,976),"GZ cannot retain across scene cameras");
+        other=status;other.activation++;
+        expect(!handoff.mayRetain(other,1100,976),"GZ cannot retain across activations");
+        expect(!handoff.mayRetain(status,1010,976)&&!handoff.mayRetain(status,1100,1101)
+            &&!handoff.mayRetain(status,1500,999),"clock reversal, future and expired images fail closed");
+        for(uint64_t time=1100;time<=4000;time+=100)handoff.observe(input,status,true,true,time);
+        expect(!handoff.mayRetain(status,4000,3990),"holding a rifle cannot renew the GZ transition");
+        handoff.observe(input,status,true,false,4010);status.rigAgeMs=142;
+        expect(handoff.mayRetain(status,4118,3745),"GZ lower can retain the admitted 373 ms pair");
+        for(int cause=0;cause<6;++cause){
+            auto blocked=handoff;auto missing=input;
+            if(cause==0)missing.enabled=false;
+            if(cause==1)missing.menu.reset();
+            if(cause==2)missing.menu->pause=true;
+            if(cause==3)missing.menu->idroid=true;
+            if(cause==4)missing.playerOwner++;
+            blocked.observe(missing,status,cause!=5,false,4120);
+            blocked.observe(input,status,true,false,4130);
+            expect(!blocked.mayRetain(status,4130,3745),
+                "other games, unavailable ownership, menus and tracking loss discard the GZ handoff");
+        }
+    }
+    for(auto flags:{1u,3u,4u,6u}){
+        auto mismatch=delayedMismatch;mismatch.rigRejectFlags=flags;
+        expect(!mayReprojectAcceptedStereo(mismatch,true),"title closure cannot bridge a different owner or clock");
+    }
     delayedMismatch.rigRejectFlags=10;delayedMismatch.rigAgeMs=151;
     const auto retainedPresentable=[&](HeadCameraStatus status,uint64_t epoch,uint64_t now){
         return mayReprojectAcceptedStereo(status)&&displayed.presentable(epoch,status.activation,now);
@@ -1894,7 +2847,10 @@ int main(){
     const auto r=nativeEyePose(Pose{{},{10,20,30}},Pose{},Pose{{},{0.032f,0,0}});
     expect(near(l.position.x,10.032f)&&near(r.position.x,9.968f),"same-frame eye offsets preserve runtime IPD in FOX camera axes");
     expect(near(l.position.y,r.position.y)&&near(l.position.z,r.position.z),"parallel eye cameras do not introduce toe-in or vertical disparity");
-    HeadCamera camera;
+    // These independent cameras live to the end of the contract runner.
+    // Keep their retained stereo snapshots off the test thread's stack.
+    const auto retainedCameras=std::make_unique<HeadCamera[]>(6);
+    auto& camera=retainedCameras[0];
     {
         HeadCamera loading;loading.configure(true);loading.track({},true,100);loading.toggle();
         const auto before=loading.resolve(7,{},100);
@@ -2136,7 +3092,7 @@ int main(){
     {
         HeadCamera calibrated;calibrated.configure(true,1,true);
         const std::array<EyeView,2> eyes{EyeView{Pose{{},{-.032f,0,0}},squareEye},EyeView{Pose{{},{.032f,0,0}},squareEye}};
-        ControllerFrame input;input.fullBody=true;input.physicalFloorTracked=true;input.physicalFloorY=0;
+        ControllerFrame input;input.anatomicalBodyCamera=true;input.physicalFloorTracked=true;input.physicalFloorY=0;
         input.playerPosture=PlayerPosture::crouched;
         Pose tracked{{},{0,1.65f,0}};auto head=identityMatrix;head[13]=.98f;
         calibrated.trackStereo(tracked,eyes,true,100,input);calibrated.toggle();
@@ -2158,7 +3114,7 @@ int main(){
     {
         HeadCamera exitView;exitView.configure(true,1,true);
         const std::array<EyeView,2> eyes{EyeView{Pose{{},{-.032f,0,0}},squareEye},EyeView{Pose{{},{.032f,0,0}},squareEye}};
-        ControllerFrame input;input.fullBody=true;input.playerPosture=PlayerPosture::crouched;input.cabinTransit=true;
+        ControllerFrame input;input.anatomicalBodyCamera=true;input.playerPosture=PlayerPosture::crouched;input.cabinTransit=true;
         auto head=identityMatrix;head[13]=1.3f;
         exitView.trackStereo({},eyes,true,100,input);exitView.toggle();
         exitView.publishPlayerHead(7,8,{},identityMatrix,head,100);exitView.resolve(7,{},100);
@@ -2180,7 +3136,7 @@ int main(){
     {
         HeadCamera bodyView;bodyView.configure(true,1,true);
         const std::array<EyeView,2> eyes{EyeView{Pose{{},{-.032f,0,0}},squareEye},EyeView{Pose{{},{.032f,0,0}},squareEye}};
-        ControllerFrame input;input.fullBody=true;input.playerPosture=PlayerPosture::standing;
+        ControllerFrame input;input.anatomicalBodyCamera=true;input.playerPosture=PlayerPosture::standing;
         bodyView.trackStereo({},eyes,true,100,input);bodyView.toggle();
         auto head=identityMatrix;head[13]=1.6f;bodyView.publishPlayerHead(7,8,{},identityMatrix,head,100);
         const auto anchor=bodyView.resolve(7,{},100);
@@ -2199,7 +3155,7 @@ int main(){
     {
         HeadCamera nativeEyes;nativeEyes.configure(true,1,true);
         const std::array<EyeView,2> eyes{EyeView{Pose{{},{-.032f,0,0}},squareEye},EyeView{Pose{{},{.032f,0,0}},squareEye}};
-        ControllerFrame input;input.fullBody=true;input.playerPosture=PlayerPosture::standing;
+        ControllerFrame input;input.anatomicalBodyCamera=true;input.playerPosture=PlayerPosture::standing;
         auto cached=identityMatrix;cached[13]=1.6f;
         NativeBodyHead original{8,9,Pose{{},{0,1.6f,0}}};
         nativeEyes.trackStereo({},eyes,true,100,input);nativeEyes.toggle();
@@ -2238,11 +3194,11 @@ int main(){
         const auto rejected=nativeEyes.resolve(7,{},1940,NativeBodyHead{99,11,Pose{{},{0,8,0}}});
         const bool currentJoin=rejected.applied&&!rejected.anatomicalEyeModel
             &&same(rejected.nativePose.position,replacement.nativePose.position);
-        input.fullBody=false;
+        input.anatomicalBodyCamera=false;
         nativeEyes.trackStereo({},eyes,true,1960,input);nativeEyes.publishPlayerHead(7,8,{},identityMatrix,cached,1960);
         const auto legacy=nativeEyes.resolve(7,{},1960,original);
         const bool reverted=same(legacy.nativePose.position,{cached[12],cached[13]+.25f,cached[14]-.35f});
-        input.fullBody=true;
+        input.anatomicalBodyCamera=true;
         nativeEyes.trackStereo({},eyes,true,1980,input);nativeEyes.publishPlayerHead(7,8,{},identityMatrix,cached,1980);
         const auto foreign=nativeEyes.resolve(7,{},1980,NativeBodyHead{99,11,Pose{{},{0,8,0}}});
         const float cachedEyeY=cached[13]+nativeEyeFromHead.y*cached[5]+nativeEyeFromHead.z*cached[9];
@@ -2314,7 +3270,7 @@ int main(){
     {
         HeadCamera postureFrame;postureFrame.configure(true,1,true);
         const std::array<EyeView,2> rigEyes{EyeView{Pose{{},{-.032f,0,0}},squareEye},EyeView{Pose{{},{.032f,0,0}},squareEye}};
-        ControllerFrame input;input.fullBody=true;input.playerPosture=PlayerPosture::standing;
+        ControllerFrame input;input.anatomicalBodyCamera=true;input.playerPosture=PlayerPosture::standing;
         NativeBodyHead body{8,9,Pose{{},{0,1.6f,.4f}},Pose{},Pose{{0,.70710678f,0,.70710678f},{}},true};
         auto cached=identityMatrix;cached[13]=1.6f;
         postureFrame.trackStereo({},rigEyes,true,100,input);postureFrame.toggle();
@@ -2337,7 +3293,7 @@ int main(){
     expect(!playerHeadPosition(invalidRoot,headBone),"reflected player transform cannot reverse stereo handedness");
     invalidRoot=playerRoot;invalidRoot[5]=2;
     expect(!playerHeadPosition(invalidRoot,headBone),"scaled player transform requires a separate world-scale contract");
-    HeadCamera firstPerson;firstPerson.configure(true,1,true);firstPerson.track({},true,100);
+    auto& firstPerson=retainedCameras[1];firstPerson.configure(true,1,true);firstPerson.track({},true,100);
     const Pose thirdPerson{{},{500,303,1305}};
     expect(firstPerson.publishPlayerHead(11,22,thirdPerson,playerRoot,headBone,100),"native player head joins its camera publication");
     firstPerson.toggle();auto firstView=firstPerson.resolve(11,thirdPerson,100);
@@ -2494,11 +3450,11 @@ int main(){
     camera.configure(false);expect(!camera.available(),"disabled camera experiment does not reserve a native input chord");
     camera.configure(true);camera.track({},true,steadyMilliseconds());camera.toggle();
     expect(camera.resolveCurrent(1,nativeCamera).applied,"live camera clock is sampled atomically with tracking");
-    HeadCamera rigidCamera;rigidCamera.configure(true);rigidCamera.track({},true,500);rigidCamera.toggle();
+    auto& rigidCamera=retainedCameras[2];rigidCamera.configure(true);rigidCamera.track({},true,500);rigidCamera.toggle();
     const auto normalized=rigidCamera.resolve(1,Pose{{0,0.60003f,0,0.80004f},{500,300,1300}},500);
     const auto nq=normalized.nativePose.orientation;
     expect(normalized.applied&&std::abs(nq.y*nq.y+nq.w*nq.w-1)<0.0000002f,"kilometer-scale native camera keeps a normalized rigid rotation");
-    HeadCamera handsCamera;handsCamera.configure(true);
+    auto& handsCamera=retainedCameras[3];handsCamera.configure(true);
     const std::array<EyeView,2> rigEyes{{{Pose{{},{-0.032f,0,0}},EyeFov{-0.7f,0.7f,0.7f,-0.7f}},
                                       {Pose{{},{0.032f,0,0}},EyeFov{-0.7f,0.7f,0.7f,-0.7f}}}};
     {
@@ -2811,6 +3767,90 @@ int main(){
             expect(frame.tapes[0].hand==int(side),"Tracked release rearms cassette pickup after recovery");
         }
     }
+    {
+        const Pose aim{{},{.10f,-1.70f,.20f}};
+        const CabinPropId first{CabinPropKind::tape,2},second{CabinPropKind::paper,10};
+        const std::array<CabinPullTarget,2> props{{
+            {second,{{},{.10f,-1.70f,-.85f}},cabinTapeHalf},
+            {first,{{},{.10f,-1.70f,-.55f}},cabinTapeHalf}}};
+        CabinPullGesture gesture;
+        bool pulse=false;
+        const auto update=[&](uint64_t now,float squeeze,Vec3 offset={},bool tracked=true){
+            return gesture.update(Pose{{},aim.position+offset},aim,squeeze,tracked,props,now,pulse);
+        };
+        expect(!update(100,1)&&!pulse,"A held grip on entering the cabin cannot select a distant prop");
+        update(110,0);
+        expect(!update(120,1)&&pulse,"Squeezing while pointed at a prop gives a target lock");
+        expect(!update(155,1,{.12f,0,0}),"A sideways swipe cannot start a pull");
+        update(160,0);update(170,1);
+        expect(update(230,1,{0,0,.12f})==first,"A fast pull selects the nearest aimed object");
+        expect(!update(250,1,{0,0,.25f}),"One squeeze can start only one pull");
+        update(260,0);update(270,1);update(290,1,{},false);
+        expect(!update(310,1,{0,0,.12f})&&!pulse,"A tracking interruption requires a grip release");
+        update(320,0);update(330,1);
+        expect(!update(470,1,{0,0,.12f}),"A stale pose jump is not a pull");
+
+        const Pose lowAim{{},{0,-2.53f,-.50f}};
+        const std::array<CabinPullTarget,1> behindSeat{{{first,{{},{0,-2.53f,-1.31f}},cabinTapeHalf}}};
+        CabinPullGesture blocked;
+        blocked.update(lowAim,lowAim,0,true,behindSeat,500,pulse);
+        expect(!blocked.update(lowAim,lowAim,1,true,behindSeat,510,pulse)&&!pulse,
+            "The raised native seat blocks targeting through it");
+    }
+    {
+        for(size_t side=0;side<2;++side){
+            CabinProps props;
+            std::array<CabinHand,2> hands{};
+            hands[side].tracked=true;
+            const auto layout=cabinDefaultLayout();
+            auto frame=props.update(hands,100,layout);
+            const auto start=frame.tapes[1].pose.position;
+            hands[side].pose=compose(layout.room,Pose{{},{0,-1.88f,-.38f}});
+            hands[side].grip=1;
+            CabinPullInput pull;pull.generation=1;pull.take[side]=CabinPropId{CabinPropKind::tape,1};
+            frame=props.update(hands,110,layout,pull);
+            expect(frame.tapes[1].state==CabinTapeState::pulling&&same(frame.tapes[1].pose.position,start),
+                "Distant cassette ownership starts without teleporting or inserting");
+            pull.take={};
+            frame=props.update(hands,160,layout,pull);
+            expect(frame.tapes[1].state==CabinTapeState::pulling&&!same(frame.tapes[1].pose.position,start),
+                "The cassette moves visibly through the room during the pull");
+            for(uint64_t now=210;now<=510;now+=50)frame=props.update(hands,now,layout,pull);
+            expect(frame.tapes[1].state==CabinTapeState::held&&frame.tapes[1].hand==int(side)
+                &&frame.inserted<0&&near(frame.tapes[1].pose.position.y,hands[side].pose.position.y),
+                "A successful pull catches the tape with either hand without activating it");
+            hands[side].grip=0;frame=props.update(hands,520,layout,pull);
+            expect(frame.tapes[1].hand<0&&frame.inserted<0,"Releasing a caught cassette restores ordinary physics");
+        }
+        for(const auto kind:{CabinPropKind::camera,CabinPropKind::marker,CabinPropKind::paper}){
+            CabinStudio studio;StudioPaper paper{};
+            paper.id=87;paper.pose={{},{-.30f,-1.90f,-1.f}};
+            paper.ink=std::make_shared<const StudioInk>();
+            studio.restore(std::vector<StudioPaper>{paper});
+            std::array<StudioHand,2> hands{};
+            hands[0].tracked=true;
+            hands[0].grip.position={.50f,-1.85f,-.25f};
+            const auto update=[&](uint64_t now,const CabinPullInput& input){
+                return studio.update(true,true,{},{},hands,now,0,false,StudioFreeze::live,{},input);
+            };
+            update(100,{});
+            hands[0].squeeze=1;
+            CabinPullInput pull;pull.generation=1;pull.take[0]=CabinPropId{kind,kind==CabinPropKind::paper?87u:0u};
+            auto frame=update(110,pull);
+            expect(frame->pullingMask==1&&frame->inputMask==1,"Loose studio props reserve the receiving hand during flight");
+            pull.take={};
+            for(uint64_t now=160;now<=610;now+=50)frame=update(now,pull);
+            const auto owner=kind==CabinPropKind::camera?frame->cameraHand:
+                kind==CabinPropKind::marker?frame->markerHand:frame->papers.empty()?-1:frame->papers.front().hand;
+            expect(frame->pullingMask==0&&owner==0&&frame->shutter==0,"The camera, marker and loose paper enter ordinary hand ownership after the catch");
+        }
+        CabinPullFlight flight;
+        Vec3 position{0,-1.9f,-.8f};
+        flight.begin(position,100,1);
+        const auto start=position;
+        expect(flight.advance(position,{.2f,-1.8f,0},{.05f,.01f,.05f},150,2)==CabinPullStep::blocked
+            &&same(position,start),"A scene change cancels an in-flight pull before it moves the prop");
+    }
     for(float quaternionScale:{1.f,1.0004f,.9996f}){
         CabinProps props;std::array<CabinHand,2> idle{};CabinBenchFrame frame;
         auto layout=cabinDefaultLayout();
@@ -2860,6 +3900,54 @@ int main(){
         expect(frame.tapes[0].hand<0&&frame.tapes[0].velocity.x>.7f,
             "A deliberate tracked cassette throw keeps its real hand momentum");
     }
+    for(size_t side=0;side<2;++side)for(bool shortReach:{true,false}){
+        CabinProps props;std::array<CabinHand,2> hands{};
+        CabinTapeContacts contacts{};
+        const auto layout=cabinDefaultLayout();
+        auto tick=[&](uint64_t t){return props.update(hands,t,layout,{},contacts);};
+        auto& hand=hands[side];hand.tracked=true;
+        auto frame=tick(100);
+        const Pose edge{{},{side?.045f:-.045f,0,0}};
+        hand.pose=compose(frame.tapes[1].pose,edge);hand.grip=1;
+        frame=tick(110);
+        expect(frame.tapes[1].hand==static_cast<int>(side),"Either hand can take the near edge of a cassette");
+        const auto at=[&](float depth){return compose(layout.slot,Pose{{},{edge.position.x,0,depth}});};
+        hand.pose=at(shortReach?0.f:.055f);
+        const auto palm=at(shortReach?.055f:0.f);
+        frame=tick(120);
+        auto render=[&]{
+            joinCabinTape(frame.tapes[1],frame,palm);
+            contacts[side]=cabinTapeContact(frame,side,hand.pose,palm);
+            const auto relative=compose(inverse(layout.slot),frame.tapes[1].pose);
+            expect(std::abs(relative.position.x)<.001f&&std::abs(relative.position.z-(shortReach?.055f:0.f))<.001f,
+                "The rendered cassette keeps the edge grasp and receives the solved palm offset only once");
+        };
+        render();
+        frame=tick(130);render();
+        expect(dot(frame.tapes[1].velocity,frame.tapes[1].velocity)<1e-6f,
+            "A solved wrist correction cannot turn a stationary grip into a throw");
+        auto lost=props;
+        expect(lost.update(hands,135,layout).tapes[1].hand==static_cast<int>(side),
+            "A missed rig publication preserves an active grip");
+        hand.grip=0;
+        if(!shortReach){
+            auto withdrawn=props;
+            auto moved=hands;moved[side].pose=at(.13f);
+            expect(withdrawn.update(moved,140,layout,{},contacts).inserted<0,
+                "A stale palm at the latch cannot seat a withdrawn cassette");
+        }else{
+            expect(lost.update(hands,140,layout).inserted<0,
+                "A missing solved sample cannot complete a previously tracked insertion");
+            auto wrong=props;
+            auto prior=contacts;
+            --prior[side].acquiredAt;prior[side].atLatch=true;prior[side].correction={};
+            expect(wrong.update(hands,140,layout,{},prior).inserted<0,
+                "An earlier grip on the same cassette cannot authorize a new insertion");
+        }
+        frame=tick(140);
+        expect(shortReach?frame.inserted<0:frame.inserted==1,
+            "Release seats only the cassette at the visible latch, even with a 55 mm controller offset");
+    }
     {
         CabinProps props;std::array<CabinHand,2> hands{};
         hands[1].tracked=true;
@@ -2885,6 +3973,65 @@ int main(){
         for(uint64_t t=400;t<=700;t+=50)frame=tick(t);
         relative=compose(inverse(cabinCarrierPose(frame.player,frame.lidOpen)),frame.tapes[1].pose);
         expect(rotate(relative.orientation,{1,0,0}).x<-.99f,"Carrier closing preserves the inserted cassette direction");
+        auto fingerProps=props;
+        auto pullProps=props;
+        CabinPullInput pull;pull.generation=1;pull.take[1]=CabinPropId{CabinPropKind::tape,2};
+        hands[1].grip=1;
+        expect(pullProps.update(hands,720,cabinDefaultLayout(),pull).tapes[2].state==CabinTapeState::pulling,
+            "a second cassette can be pulled with the first seated");
+        hands[1]={};pullProps.update(hands,740);
+        hands[1].tracked=true;hands[1].pose.position=cabinEjectButton();hands[1].trigger=1;
+        expect(pullProps.update(hands,760).inserted==1,
+            "tracking loss during a pull cannot rearm a held trigger over Eject");
+        hands[1].trigger=0;pullProps.update(hands,780);hands[1].trigger=1;
+        expect(pullProps.update(hands,800).ejectPressed,"a fresh press after an interrupted pull still ejects");
+        hands[1]={};tick(750);
+        hands[1].tracked=true;hands[1].pose.position=cabinEjectButton();hands[1].trigger=1;
+        frame=tick(800);
+        expect(frame.inserted==1&&!frame.ejectPressed,
+            "returning from a menu with trigger held cannot eject a seated tape");
+        hands[1].trigger=0;tick(850);hands[1].trigger=1;frame=tick(900);
+        expect(frame.ejectPressed,"a new press after returning from a menu ejects the seated tape");
+        hands[1]={};fingerProps.update(hands,750);
+        hands[1].tracked=hands[1].indexTipTracked=true;hands[1].indexTip=cabinEjectButton();
+        expect(fingerProps.update(hands,800).inserted==1,
+            "returning with the fingertip on the button cannot manufacture an eject");
+        hands[1].indexTip.x+=.10f;fingerProps.update(hands,850);
+        hands[1].indexTip=cabinEjectButton();
+        expect(fingerProps.update(hands,900).ejectPressed,
+            "a deliberate fingertip re-entry after a menu can eject");
+        // Cabin-side (-Z) and Side-B (180 deg flipped) insertion + trigger eject with tracked fingertip + presented tape grab.
+        CabinProps sideBProps;std::array<CabinHand,2> sideBHands{};
+        sideBHands[0].tracked=sideBHands[0].indexTipTracked=true;
+        sideBProps.update(sideBHands,100);
+        sideBHands[0].pose=cabinTapeHomes()[0];sideBHands[0].grip=1;
+        sideBProps.update(sideBHands,150);
+        const Quat flippedX{1,0,0,0}; // Side B facing cabin
+        sideBHands[0].pose=compose(slot,Pose{flippedX,{0,0,-.05f}});
+        auto sideBFrame=sideBProps.update(sideBHands,200);
+        expect(sideBFrame.tapes[0].state==CabinTapeState::guiding,
+            "cabin-side (-Z) approach with a flipped Side-B cassette engages slot guidance");
+        sideBHands[0].pose=compose(slot,Pose{flippedX,{0,0,-.01f}});
+        sideBProps.update(sideBHands,250);
+        sideBHands[0].grip=0;
+        sideBFrame=sideBProps.update(sideBHands,300);
+        expect(sideBFrame.inserted==0,"Side-B cassette seats cleanly from the cabin side");
+        // Mid-insertion trigger eject with indexTipTracked=true reverses smoothly without slamming lidOpen to 0.
+        sideBFrame=sideBProps.update(sideBHands,400); // lidOpen ~ 0.6
+        const float midLid=sideBFrame.lidOpen;
+        sideBHands[0].pose.position=cabinEjectButton();
+        sideBHands[0].indexTip=cabinEjectButton()+Vec3{.15f,0,0};
+        sideBHands[0].trigger=1;
+        sideBFrame=sideBProps.update(sideBHands,410);
+        expect(sideBFrame.ejectPressed&&sideBFrame.lidOpen>=midLid,
+            "trigger eject works with tracked fingertip and reverses lidOpen smoothly without snapping shut");
+        sideBHands[0].trigger=0;
+        for(uint64_t t=450;t<=750;t+=50)sideBFrame=sideBProps.update(sideBHands,t);
+        expect(sideBFrame.tapes[0].state==CabinTapeState::presented,"ejected cassette reaches presented state");
+        sideBHands[0].pose=sideBFrame.tapes[0].pose;sideBHands[0].grip=1;
+        sideBFrame=sideBProps.update(sideBHands,800);
+        expect(sideBFrame.tapes[0].hand==0&&sideBFrame.tapes[0].state==CabinTapeState::held,
+            "grabbing a presented cassette does not immediately re-trap it in guiding");
     }
     {
         OpeningSelector opening;const Pose titleHead{};std::array<TrackedHand,2> hands{};
@@ -2901,6 +4048,33 @@ int main(){
         hands[1].grip=cabinSlotPose();frame=tick(300);
         hands[1].squeeze=0;frame=tick(350);
         expect(frame.bench.inserted==0&&frame.bench.tapes[0].state==CabinTapeState::seated,"Release seats a guided cassette");
+        {
+            auto pending=opening,closing=opening;
+            auto row=focus;row.row=1;
+            closing.cancelRoute();
+            for(uint64_t time=400;time<=600;time+=50){
+                frame=pending.update(true,true,false,titleHead,hands,time,{},row);
+                expect(closing.update(true,true,false,titleHead,hands,time,{},row).pulse==OpeningPulse::none,
+                    "a panel takeover while the lid closes cancels that insertion");
+            }
+            expect(frame.pulse==OpeningPulse::up,"insertion navigates from the observed row toward Continue");
+            auto uninterrupted=pending;
+            pending.update(true,true,false,titleHead,{},650,{},{});
+            uninterrupted.update(true,true,false,titleHead,hands,850,{},focus);
+            expect(uninterrupted.update(true,true,false,titleHead,hands,870,{},focus).pulse==OpeningPulse::confirm,
+                "uninterrupted tape navigation can confirm the newly observed row");
+            for(uint64_t time=700;time<=1100;time+=50){
+                const auto resumed=pending.update(true,true,false,titleHead,hands,time,{},focus);
+                expect(resumed.bench.inserted==0&&resumed.pulse==OpeningPulse::none,
+                    "switching to the panel and back keeps the cassette but cancels its pending route");
+            }
+            row.count=8;
+            expect(!pending.update(true,true,false,titleHead,hands,1150,{},row).continueReady,
+                "an oversized title table cannot supply focus");
+            row.count=6;row.row=6;
+            expect(!pending.update(true,true,false,titleHead,hands,1200,{},row).continueReady,
+                "the title cursor must be inside the published action table");
+        }
         bool confirmed=false;
         for(uint64_t time=400;time<=950;time+=50){frame=tick(time);confirmed=confirmed||frame.pulse==OpeningPulse::confirm;}
         expect(confirmed&&frame.pulse==OpeningPulse::none,"Seated Continue generates one bounded native confirmation");
@@ -3129,13 +4303,90 @@ int main(){
             hands[side].grip.position=compose(cabinNativeBoard,Pose{{},{x,0,.01f}}).position;
             frame=studio.update(true,true,{}, {},hands,440);
             const auto before=compose(inverse(cabinNativeBoard),frame->papers[1].pose).position;
+            const auto preview=frame->pinTarget[side];
+            expect(preview.has_value(),"Contact predicts a board pin for either hand");
             hands[side].squeeze=0;frame=studio.update(true,true,{}, {},hands,460);
+            expect(preview&&same(preview->position,frame->papers[1].pose.position)&&!frame->pinTarget[side],
+                "Releasing at the same contact uses the displayed placement once");
             const auto placed=compose(inverse(cabinNativeBoard),frame->papers[1].pose).position;
             const float expected=overlap?.003f+studioPaperHalf(firstPhoto).z+studioPaperHalf(secondPhoto).z+.0004f:.003f;
             expect(frame->papers[1].pinned&&near(placed.x,before.x)&&near(placed.y,before.y)&&near(placed.z,expected),
                 "Pinned sheets preserve placement and separate overlapping surfaces without raising distant sheets");
             expect(same(frame->papers[0].pose.position,first.pose.position),"Pinning a new sheet leaves the earlier sheet in place");
         }
+    }
+    {
+        // Put the real marker tip at a known spot on the native photo wall.
+        // The grip-to-tip offset differs for the two hands.
+        for(size_t side=0;side<2;++side)for(bool frontPhoto:{false,true})for(bool reverse:{false,true}){
+            CabinStudio studio;std::array<StudioHand,2> hands{};
+            StudioPaper back{},front{};
+            back.id=16;front.id=23;
+            back.photo=frontPhoto?0:111;front.photo=frontPhoto?222:0;
+            back.pose=compose(cabinNativeBoard,Pose{{},{0,0,.003f}});
+            front.pose=compose(cabinNativeBoard,Pose{{},{.04f,0,.0047f}});
+            back.pinned=front.pinned=true;
+            back.ink=front.ink=std::make_shared<const StudioInk>();
+            studio.restore(reverse?std::vector<StudioPaper>{front,back}:std::vector<StudioPaper>{back,front});
+            const size_t top=reverse?0:1,bottom=1-top;
+            auto& marker=hands[side];auto& other=hands[1-side];
+            marker.tracked=other.tracked=true;
+            marker.grip.position=studioMarkerHome;
+            studio.update(true,true,{}, {},hands,100);
+            marker.squeeze=1;
+            auto frame=studio.update(true,true,{}, {},hands,120);
+            expect(frame->markerHand==static_cast<int>(side),"Either hand can take the marker for board writing");
+            uint64_t now=420;
+            const auto touch=[&](float x,float z,float trigger=1.f){
+                const auto pose=compose(cabinNativeBoard,Pose{{},{x,.011f,z+studioMarkerHalf.z}});
+                marker.grip=compose(pose,inverse(studioMarkerGrip(side)));
+                marker.trigger=trigger;
+                frame=studio.update(true,true,{}, {},hands,now+=20);
+            };
+            touch(.020f,.0057f);
+            const auto first=frame->papers[top].ink;
+            expect(frame->papers[bottom].ink->strokes.empty()&&first->strokes.size()==1
+                &&first->strokes.front().points.size()==1,
+                "The exposed sheet gets the ink regardless of collection order, paper type or marker hand");
+            const auto half=studioPaperHalf(frontPhoto);
+            if(!first->strokes.empty()&&!first->strokes.front().points.empty()){
+                const auto point=first->strokes.front().points.front();
+                expect(near(point.u,.5f-.020f/(2*half.x))&&near(point.v,.5f-.011f/(2*half.y)),
+                    "Ink uses the selected note or photo's front-face UVs");
+            }
+            touch(.030f,.003f);
+            expect(frame->papers[bottom].ink->strokes.empty()&&frame->papers[top].ink->strokes.size()==1
+                &&frame->papers[top].ink->strokes.front().points.size()==2,
+                "A small tip penetration continues the visible stroke without writing through the stack");
+            touch(-.020f,.004f);
+            touch(.012f,.0057f);
+            expect(frame->papers[bottom].ink->strokes.size()==1&&frame->papers[top].ink->strokes.size()==2,
+                "Moving to exposed lower paper and back with Trigger held starts separate strokes");
+            touch(.020f,.025f);
+            touch(.021f,.0057f);
+            expect(frame->papers[top].ink->strokes.size()==3,"Lifting the tip breaks contact even with Trigger held");
+            other.grip=front.pose;other.squeeze=1;
+            touch(.020f,.004f,0);
+            expect(frame->papers[top].hand==static_cast<int>(1-side),"The opposite hand lifts the front sheet");
+            other.grip=compose(front.pose,Pose{{},{0,0,.10f}});
+            touch(.020f,.004f);
+            expect(frame->papers[bottom].ink->strokes.size()==2&&frame->papers[top].ink->strokes.size()==3,
+                "Marker contact uses both current hand poses when the front sheet moves away");
+        }
+    }
+    {
+        CabinStudio studio;std::array<StudioHand,2> hands{};
+        auto full=std::make_shared<StudioInk>();full->strokes.resize(128);
+        full->strokes.back().points.push_back({.1f,.2f});
+        StudioPaper sheet{};sheet.id=71;sheet.pose=cabinNativeBoard;sheet.pinned=true;sheet.ink=full;
+        studio.restore({sheet});
+        hands[0].tracked=true;hands[0].grip.position=studioMarkerHome;
+        studio.update(true,true,{}, {},hands,100);
+        hands[0].squeeze=1;studio.update(true,true,{}, {},hands,120);
+        hands[0].grip=compose(compose(sheet.pose,Pose{{},{0,0,studioMarkerHalf.z}}),inverse(studioMarkerGrip(0)));
+        hands[0].trigger=1;
+        const auto frame=studio.update(true,true,{}, {},hands,440);
+        expect(frame->papers[0].ink==full,"Starting a stroke on a full sheet cannot extend the last saved stroke");
     }
     {
         for(size_t side=0;side<2;++side){
@@ -3230,9 +4481,9 @@ int main(){
         const auto output=frame->papers.front().id;
         hands[1].grip.position.x+=.1f;
         frame=studio.update(true,true,Pose{},Pose{},hands,1320);
-        expect(frame->outputPaper==output&&same(frame->papers.front().pose.position,
-            compose(frame->camera,studioCameraPrintPose).position),
-            "A fresh cabin print remains in the moving camera's front film slot instead of falling immediately");
+        expect(frame->outputPaper==output&&frame->filmFeed>0&&frame->filmFeed<1
+            &&same(frame->papers.front().pose.position,compose(frame->camera,studioFeedPose(frame->filmFeed)).position),
+            "A fresh print feeds progressively from the moving camera's front slot");
         hands[0].grip=frame->papers.front().pose;hands[0].squeeze=1;
         frame=studio.update(true,true,Pose{},Pose{},hands,1330);
         expect(frame->papers.front().hand==0&&!frame->outputPaper,
@@ -3337,12 +4588,24 @@ int main(){
         hands[editor].aim=compose(frame->papers.front().pose,Pose{{},{0,0,.2f}});
         hands[editor].trigger=1;frame=studio.update(true,true,{}, {},hands,tick+=20);
         expect(frame->editor==91,"Held paper editor opens before disposal");
+        const auto tip=[&](size_t index,float height){
+            auto& hand=hands[editor];hand.trigger=0;hand.indexTipTracked=true;
+            hand.indexTip=compose(studioEditorKeyPose(*frame,index),Pose{{},{0,0,height}}).position;
+            frame=studio.update(true,true,{}, {},hands,tick+=20);
+        };
+        tip(0,.025f);tip(0,.001f);tip(0,.001f);
+        expect(frame->papers[0].ink->text==studioKey(0),"An index press types once while resting on a key");
+        tip(43,.028f);tip(43,.001f);
+        expect(!frame->confirmPaper,"Touch alone cannot arm or confirm paper disposal");
+        hands[editor].indexTipTracked=false;
         const auto trash=[&]{
             hands[editor].trigger=0;frame=studio.update(true,true,{}, {},hands,tick+=20);
             hands[editor].aim=compose(studioKeyPose(frame->keyboard,43),Pose{{},{0,0,.25f}});
             hands[editor].trigger=1;frame=studio.update(true,true,{}, {},hands,tick+=20);
         };
-        trash();trash();
+        trash();tip(43,.025f);tip(43,.001f);
+        expect(frame->confirmPaper==91&&frame->papers.size()==2,"Deletion still requires a second deliberate trigger");
+        hands[editor].indexTipTracked=false;trash();
         expect(frame->papers.size()==1&&frame->papers.front().id==92&&frame->papers.front().hand<0,
             "Deleting held paper does not immediately grab its neighbor");
         frame=studio.update(true,true,{}, {},hands,tick+=20);
@@ -3499,6 +4762,18 @@ int main(){
         expect(same(stowed,menuAnchor),"stowing an ACC menu restores the single preserved cabin walk offset");
         const auto resumed=advanceCabinWalk(menuWalk,{},{},{0,1},10020,1,countedResolve,1.f);
         expect(near(resumed.z,menuAnchor.z+.01f),"cabin walking resumes without accumulating time spent in a menu");
+        // Physical leaning while menuOpen is true still respects cabin wall bounds.
+        const auto leanedInMenu=advanceCabinWalk(menuWalk,menuAnchor+Vec3{5.f,0,0},{},{0,0},10050,1,resolve,1.f,true);
+        expect(leanedInMenu.x<=1.01f,"physical leaning while a cabin menu is open remains bounded by cabin walls");
+        // Tilted ACC entry head still initializes an upright cabin origin, and ceiling bounds upward props.
+        OpeningSelector tiltedCabin;
+        const Pose tiltedHead{{.258819f,0,0,.965926f},{0,1.6f,0}}; // 30 deg pitch
+        const auto uprightFrame=tiltedCabin.updateCabin(true,tiltedHead,{},100);
+        expect(std::abs(uprightFrame.origin.orientation.x)<1e-4f&&std::abs(uprightFrame.origin.orientation.z)<1e-4f,
+            "ACC cabin origin strips HMD pitch and roll so gravity and floor heights stay upright");
+        Vec3 highProp{0,.5f,0},upVel{0,3.f,0};
+        containCabinProp(highProp,upVel,cabinTapeHalf);
+        expect(highProp.y<=0.f&&upVel.y<=0.f,"containCabinProp bounds upward props against the cabin ceiling");
     }
     {
         CabinWalkState flight{};
@@ -3519,6 +4794,65 @@ int main(){
         advanceCabinWalk(flight,{100,21,35},quarterTurn,{0,1},1250,1,clear,1.f,false,true);
         const auto fresh=advanceCabinWalk(flight,{101,21,35},quarterTurn,{},1300,2,clear,1.f,false,true);
         expect(same(fresh,{101,21,35}),"a new cabin owner cannot inherit the previous flight offset");
+    }
+    // Keep independent batches of retained eye frames in separate call
+    // frames. A long-lived main stack otherwise grows with every sampled
+    // hand or equipment pose added to HeadCameraSample.
+    const auto testVehicleCameras=[&]{
+    for(const bool flight:{false,true}){
+        const auto wall=[](Vec3 from,Vec3 to){
+            if(to.z>.12f&&to.z>from.z)
+                return CabinSweep{true,true,(.12f-from.z)/(to.z-from.z),{0,0,-1}};
+            return CabinSweep{true,false};
+        };
+        const auto resolve=[&](Vec3 a,Vec3 b){
+            return resolveCabinMovement(a,b,wall,[](Vec3 p){return p.x<.2f;});
+        };
+        CabinWalkState cabin;
+        const Pose carrier{};
+        const auto sample=[&](Vec3 base,Quat facing,uint64_t now,std::array<float,2> stick={}){
+            return advanceCabinWalk(cabin,base,facing,stick,now,1,resolve,1.f,false,flight,carrier);
+        };
+        sample({},{},1000);
+        const auto walked=sample({},{},1050,{0,1});
+        expect(near(walked.z,.05f),"cabin head-contact fixture has an existing walk offset");
+        const auto leaned=sample({0,0,.3f},{},1100);
+        expect(near(leaned.z,.118f)&&near(cabin.offset.z,.05f),
+            "a physical lean is swept from the previous accepted eye without adding virtual travel");
+        expect(same(sample({},{},1150),walked),"returning from a blocked lean preserves the seated center");
+        const Quat vertical{.70710678f,0,0,.70710678f};
+        const auto pitched=sample({0,0,.30f},vertical,1200,{1,0});
+        expect(same(pitched,leaned),"looking straight up or down cannot bypass cabin clearance");
+        expect(same(sample({.35f,0,0},{},1250),pitched),"a lean beyond the supported deck fails closed");
+        expect(same(sample({},{},1300),walked),"a refused door crossing cannot displace the returning player");
+        const auto slide=sample({0,0,.30f},{},1350,{1,0});
+        expect(near(slide.x,-.05f)&&near(slide.z,.118f)&&near(cabin.offset.z,.05f),
+            "a blocked lean and simultaneous lateral stick step have independent offsets");
+        expect(same(sample({},{},1400),{-.05f,0,.05f}),
+            "only the accepted lateral stick step survives the physical return");
+    }
+    {
+        CabinWalkState flight;
+        HeadCameraSample sample;
+        sample.activation=1;sample.controllers.cabinTransit=true;sample.cabinBaseTracked=true;
+        sample.cabinBasePose.position={10,20,30};sample.nativePose=sample.cabinBasePose;
+        const auto clear=[](Vec3,Vec3 to)->std::optional<Vec3>{return to;};
+        advanceCabinView(flight,sample,1000,clear);
+        sample.controllers.cabinMove={0,1};
+        advanceCabinView(flight,sample,1050,clear);
+        const auto walked=sample.nativePose.position;
+        sample.menuOpen=sample.menuIdroid=sample.controllers.handheldMenus=true;
+        sample.cabinBasePose.position.x+=2;
+        sample.nativePose=sample.cabinBasePose;
+        advanceCabinView(flight,sample,1100,clear);
+        expect(same(sample.nativePose.position,walked+Vec3{2,0,0}),
+            "focusing a passenger map suppresses stick movement without returning to the seat");
+        sample.cabinBasePose={{0,.70710678f,0,.70710678f},{12,21,35}};
+        sample.nativePose=sample.cabinBasePose;sample.nativePose.position.x+=.4f;
+        Vec3 sweepStart{};
+        advanceCabinView(flight,sample,1150,[&](Vec3 from,Vec3)->std::optional<Vec3>{sweepStart=from;return {};});
+        expect(same(sweepStart,{12.0425f,21,35})&&same(sample.nativePose.position,sweepStart),
+            "unavailable clearance retains the transported eye before a new lean on a turning helicopter");
     }
     {
         CabinTurn turn;
@@ -3593,9 +4927,48 @@ int main(){
             &&same(phone.nativePose.position,carried.nativePose.position+Vec3{3,0,0}),
             "a passenger's handheld iDroid follows the same moving cabin and preserves the seated fit");
     }
+    for(const bool sameSession:{true,false}){
+        HeadCamera passenger;passenger.configure(true,1,true);
+        ControllerFrame input;
+        input.cabinTransit=input.seatedMode=input.presentationFocused=true;
+        input.referenceEpoch=1;input.presentationEpoch=4;input.predictedXrTime=1;
+        const Pose source{{},{0,1,-2}};
+        const Pose lean{{0,.258819f,0,.9659258f},{.16f,.1f,.06f}};
+        auto head=identityMatrix;head[13]=1.2f;
+        const auto sample=[&](Pose hmd,uint64_t now){
+            passenger.trackStereo(hmd,rigEyes,true,now,input);
+            passenger.publishPlayerHead(31,42,source,identityMatrix,head,now);
+            return passenger.resolve(31,source,now);
+        };
+        passenger.trackStereo({},rigEyes,true,100,input);passenger.toggle();
+        const auto seat=sample({},100);
+        input.cabinMove={0,1};
+        const auto before=sample(lean,120);
+        expect(before.applied&&!same(before.nativePose.position,seat.nativePose.position)
+            &&passenger.publishRigFrame(31,42,source,before),"passenger has a leaned pose and active stick before loss");
+        passenger.trackStereo({},rigEyes,false,130,input);
+        expect(!passenger.resolve(31,source,130).applied,"lost passenger tracking cannot publish a new view");
+        input.cabinMove={};
+        if(!sameSession)++input.presentationEpoch;
+        const auto after=sample(lean,140);
+        const auto& expected=sameSession?before:seat;
+        expect(after.applied&&same(after.nativePose.position,expected.nativePose.position)
+            &&same(rotate(after.nativePose.orientation,{0,0,1}),rotate(expected.nativePose.orientation,{0,0,1}))
+            &&after.controllers.cabinMove[1]==0,
+            "only a matching session resumes the same passenger lean and yaw, always with fresh controls");
+        if(sameSession){
+            passenger.trackStereo({},rigEyes,false,150,input);
+            input.cabinTransit=false;
+            const auto left=sample(lean,160);
+            const auto steady=sample(lean,170);
+            expect(left.applied&&steady.applied&&!left.cabinBaseTracked
+                &&near(left.horizontalHeadTravel.x,0)&&near(left.horizontalHeadTravel.z,0),
+                "dismount during loss still resets the field tracking origin");
+        }
+    }
     {
         HeadCamera passenger;passenger.configure(true,1,true);
-        ControllerFrame input;input.cabinTransit=true;input.fullBody=true;
+        ControllerFrame input;input.cabinTransit=true;input.anatomicalBodyCamera=true;
         input.referenceEpoch=1;input.predictedXrTime=1;
         auto root=identityMatrix;root[12]=100.f;
         auto cachedHead=identityMatrix;cachedHead[13]=1.2f;
@@ -3685,7 +5058,7 @@ int main(){
         expect(passive.vehicleMounted&&!passive.vehicleControls,
             "a focus overlay retains native vehicle occupancy while releasing vehicle input");
         HeadCamera bodyDriver;bodyDriver.configure(true,1,true);
-        ControllerFrame bodyInput;bodyInput.fullBody=true;bodyInput.vehicleMounted=true;
+        ControllerFrame bodyInput;bodyInput.anatomicalBodyCamera=true;bodyInput.vehicleMounted=true;
         bodyInput.referenceEpoch=1;
         bodyDriver.trackStereo({},rigEyes,true,150,bodyInput);bodyDriver.toggle();
         bodyDriver.publishPlayerHead(31,42,movingChase,root,head,150);
@@ -3716,6 +5089,25 @@ int main(){
         expect(before.applied&&aimed.applied&&same(rotate(before.nativePose.orientation,{0,0,1}),
                 rotate(aimed.nativePose.orientation,{0,0,1})),
             "machine-gun barrel and animated player-root turn cannot rotate the physical aiming reference");
+        auto enter=[&](float yaw,float x,uint64_t time){
+            gunCamera.orientation={0,std::sin(yaw*.5f),0,std::cos(yaw*.5f)};
+            root[12]=x;
+            gun.trackStereo({},rigEyes,true,time,input);
+            gun.publishPlayerHead(31,42,gunCamera,root,head,time);
+            return gun.resolve(31,gunCamera,time);
+        };
+        auto positioned=enter(2.f,.8f,150);
+        expect(positioned.applied&&same(rotate(positioned.nativePose.orientation,{0,0,1}),
+                rotate(gunCamera.orientation,{0,0,1})),
+            "side entry follows the authored turn while Snake travels into the gun station");
+        input.mountedHandGrip[0]=true;
+        auto held=enter(2.2f,.82f,170);
+        input.mountedHandGrip[0]=false;
+        auto released=enter(2.3f,.83f,200);
+        expect(held.applied&&released.applied&&same(rotate(held.nativePose.orientation,{0,0,1}),
+                rotate(positioned.nativePose.orientation,{0,0,1}))
+            &&same(rotate(released.nativePose.orientation,{0,0,1}),rotate(held.nativePose.orientation,{0,0,1})),
+            "acquiring then releasing a mounted grip ends entry alignment for this station");
     }
     for(const auto posture:{PlayerPosture::standing,PlayerPosture::crouched,PlayerPosture::prone}){
         HeadCamera mount;mount.configure(true,1,true);
@@ -3833,6 +5225,63 @@ int main(){
         guide.trackStereo({},rigEyes,true,4300,input);guide.setNativeMenuOpen(true,false,true);
         expect(!guide.resolve(31,thirdPerson,4300).applied,
             "an expired terminal-close handoff cannot revive an old menu world");
+    }
+    };
+    testVehicleCameras();
+    const auto testCabinCameras=[&]{
+    {
+        // Exercise the same pre-skin camera -> accepted walk -> published
+        // skin -> render join used in the ACC. The phone camera can switch
+        // facing while the room and the same player keep their identities.
+        HeadCamera cabin;cabin.configure(true,1,true);
+        CabinWalkState walk;
+        ControllerFrame input;
+        input.cabinPlay=input.handheldMenus=input.seatedMode=true;
+        input.referenceEpoch=1;input.predictedXrTime=1;input.playerHeightOffset=.08f;
+        const Pose room{{},{.20f,1.20f,.30f}};
+        const Pose phone{{0,.70710678f,0,.70710678f},{-.45f,1.60f,-.85f}};
+        auto head=identityMatrix;head[13]=1.2f;
+        const auto render=[&](uint64_t now,Pose source){
+            cabin.trackStereo({},rigEyes,true,now,input);
+            expect(cabin.publishPlayerHead(11,22,source,identityMatrix,head,now),
+                "ACC movement fixture retains the player and native camera");
+            auto skin=cabin.resolve(11,source,now,NativeBodyHead{22,33,{}});
+            advanceCabinView(walk,skin,now,[](Vec3,Vec3 to)->std::optional<Vec3>{return to;});
+            expect(cabin.publishRigFrame(11,22,source,skin),"ACC movement publishes the collision-resolved skin");
+            return cabin.resolve(11,source,now);
+        };
+        cabin.trackStereo({},rigEyes,true,100,input);cabin.toggle();
+        const auto seated=render(100,room);
+        input.cabinMove={0,1};
+        const auto walked=render(150,room);
+        expect(walked.applied&&same(walked.nativePose.position,seated.nativePose.position+Vec3{0,0,.0425f}),
+            "ACC walk reaches the joined camera before opening the handset");
+        cabin.setNativeMenuOpen(true,true);input.handheldMenuFree=true;input.cabinMove={};
+        const auto opened=render(160,phone);
+        expect(opened.applied&&opened.menuIdroid&&same(opened.nativePose.position,walked.nativePose.position),
+            "opening a freely held map applies the existing walk offset once");
+        input.snapYaw=1.570796327f;input.cabinMove={0,1};
+        const auto turned=render(210,phone);
+        expect(same(rotate(turned.nativePose.orientation,{0,0,1}),{1,0,0})
+            &&same(turned.nativePose.position,walked.nativePose.position+Vec3{.0425f,0,0}),
+            "turning with the ACC map live immediately changes the walk heading");
+        input.handheldMenuFree=false;
+        const auto focused=render(260,phone);
+        expect(same(focused.nativePose.position,turned.nativePose.position),
+            "menu navigation holds the walked and turned ACC view");
+        cabin.setNativeMenuOpen(true,true,true);
+        const auto help=render(310,phone);
+        expect(help.menuWorldQuad&&!help.menuIdroid&&same(help.nativePose.position,turned.nativePose.position),
+            "Help inherits the latest live handset view without reapplying the walk offset");
+        cabin.setNativeMenuOpen(true,true);input.handheldMenuFree=true;input.cabinMove={};
+        const auto resumed=render(320,phone);
+        cabin.setNativeMenuOpen(false);input.handheldMenuFree=false;
+        const auto stowed=render(330,room);
+        expect(resumed.menuIdroid&&stowed.applied&&!stowed.menuOpen
+            &&same(resumed.nativePose.position,turned.nativePose.position)
+            &&same(stowed.nativePose.position,turned.nativePose.position)
+            &&same(rotate(stowed.nativePose.orientation,{0,0,1}),{1,0,0}),
+            "closing Help and stowing the ACC map preserve the same heading, height and position");
     }
     for(const bool handheld:{false,true}){
         HeadCamera cabin;cabin.configure(true,1,true);
@@ -3958,8 +5407,26 @@ int main(){
             "recenter clears a leaned snap/native-yaw offset without changing facing");
     }
     {
+        HeadCamera reachTurn;reachTurn.configure(true);
+        ControllerFrame input;input.seatedMode=true;
+        reachTurn.trackStereo({},rigEyes,true,100,input);reachTurn.toggle();
+        const auto start=reachTurn.resolve(1,nativeCamera,100);
+        Pose reach{{},{.45f,0,0}};
+        for(unsigned n=0;n<4;++n){
+            const auto t=110+40*n;
+            reachTurn.trackStereo(reach,rigEyes,true,t,input);reachTurn.resolve(1,nativeCamera,t);
+            input.snapYaw=.523598776f;reachTurn.trackStereo(reach,rigEyes,true,t+10,input);
+            reachTurn.resolve(1,nativeCamera,t+10);
+            reachTurn.trackStereo({},rigEyes,true,t+20,input);reachTurn.resolve(1,nativeCamera,t+20);
+            input.snapYaw=0;reachTurn.trackStereo({},rigEyes,true,t+30,input);reachTurn.resolve(1,nativeCamera,t+30);
+        }
+        const auto back=reachTurn.resolve(1,nativeCamera,271);
+        expect(start.applied&&back.applied&&same(back.nativePose.position,start.nativePose.position),
+            "returning to the seated center after four reach-and-turn cycles returns Snake to the same point");
+    }
+    {
         HeadCamera seated;seated.configure(true);ControllerFrame input;input.referenceEpoch=1;
-        input.seatedMode=true;input.fullBody=true;input.physicalFloorTracked=true;input.physicalFloorY=0;
+        input.seatedMode=true;input.anatomicalBodyCamera=true;input.physicalFloorTracked=true;input.physicalFloorY=0;
         Pose head{{},{0,1.05f,0}},stock{{},{10,1.7f,20}};
         seated.trackStereo(head,rigEyes,true,100,input);seated.toggle();
         expect(near(seated.resolve(1,stock,100).nativePose.position.y,1.7f),"seated activation uses native eye height without standing calibration");
@@ -3979,6 +5446,8 @@ int main(){
         stock.position.y=.4f;
         expect(near(seated.resolve(1,stock,141).nativePose.position.y,.6f),"seated native crouch and prone still lower the viewpoint");
     }
+    };
+    testCabinCameras();
     ControllerFrame hands;hands.referenceEpoch=1;hands.predictedXrTime=9000;
     {
         const auto yaw=[](float a){return Quat{0,std::sin(a*.5f),0,std::cos(a*.5f)};};
@@ -4015,6 +5484,17 @@ int main(){
             "runtime recenter preserves gameplay and snap heading across LOCAL epochs even after lost focus/tracking");
     }
     {
+        HeadCamera moving;moving.configure(true,1,false);
+        ControllerFrame input;input.referenceEpoch=1;input.referenceChain=1;
+        moving.trackStereo({},rigEyes,true,100,input);moving.toggle();
+        const auto start=moving.resolve(1,{},100);
+        input.referenceEpoch=2;input.referenceFromLocal.position={2,0,3};
+        moving.trackStereo(Pose{{},{-1.8f,0,-3}},rigEyes,true,120,input);
+        const auto reached=moving.resolve(1,{},120);
+        expect(start.applied&&reached.applied&&same(reached.nativePose.position-start.nativePose.position,{-.2f,0,0}),
+            "a real twenty-centimetre reach survives an OpenXR origin change on the same frame");
+    }
+    {
         OpticStabilizer steady;OpticPose optic;optic.tracked=true;optic.rightEyepiece.position={0,0,-.08f};
         Pose grip{{},{.1f,-.02f,-.14f}};
         steady.update({},grip,optic,true,100,1);
@@ -4031,7 +5511,7 @@ int main(){
         expect(same(steady.update({},jitter,optic,true,144,2).position,jitter.position),"tracking epoch resets never reuse an old stabilized grip");
     }
     hands.hands[1]={Pose{{},{0.2f,-0.3f,-0.4f}},Pose{{},{0.2f,-0.2f,-0.5f}},true,true};
-    HeadCamera menuEpoch;menuEpoch.configure(true,1,true);
+    auto& menuEpoch=retainedCameras[4];menuEpoch.configure(true,1,true);
     auto menuHands=hands;
     menuEpoch.trackStereo({},rigEyes,true,100,menuHands);
     menuEpoch.publishPlayerHead(11,22,thirdPerson,playerRoot,headBone,100);
@@ -4197,8 +5677,32 @@ int main(){
         expect(reopened.applied&&handset.publishRigFrame(11,22,thirdPerson,reopened)
             &&handset.resolve(11,thirdPerson,400).idroidDeviceTracked&&!handset.status().suspended,
             "skin preparation remains live and automatically completes the reopened handset join");
+        // The completed FOB guide pauses the terminal shortly before Help
+        // covers it. The last native skin can still belong to the live map.
+        const auto livePhone=handset.publishedView();
+        handset.setNativeMenuOpen(true,true,false,true);
+        tracked.hands[0].grip=Pose{{0,.17364818f,0,.98480775f},{-.2f,-.12f,-.45f}};
+        handset.trackStereo(menuLean,rigEyes,true,450,tracked);
+        const auto tutorialGap=handset.resolve(11,thirdPerson,450);
+        const auto preserved=handset.publishedView();
+        expect(!tutorialGap.applied&&handset.status().reason==HeadCameraStop::awaitingRig
+            &&mayReprojectAcceptedStereo(handset.status())&&!mayAcceptNewStereoPair(handset.status())
+            &&preserved&&livePhone&&preserved->rigSequence==livePhone->rigSequence
+            &&preserved->idroidDeviceTracked&&preserved->trackingSequence==livePhone->trackingSequence,
+            "a guide pause cannot combine the previous palm with a 20-degree newer grip and no handset");
+        auto guideRig=handset.resolve(11,thirdPerson,450,NativeBodyHead{22,33,{}});
+        guideRig.idroidDeviceTracked=true;guideRig.idroidDevice=Pose{{},{.14f,1.1f,-.49f}};
+        guideRig.renderedPalmTracked[0]=true;
+        guideRig.renderedPalms[0]=nativeTrackedPose(guideRig.nativePose,guideRig.headPose,tracked.hands[0].grip);
+        expect(guideRig.applied&&handset.publishRigFrame(11,22,thirdPerson,guideRig),
+            "a paused terminal can still prepare a fresh joined hand and handset");
+        const auto guided=handset.resolve(11,thirdPerson,450);
+        expect(guided.applied&&guided.idroidDeviceTracked&&preserved&&guided.rigSequence>preserved->rigSequence
+            &&same(guided.renderedPalms[0].position,guideRig.renderedPalms[0].position)
+            &&same(guided.idroidDevice.position,guideRig.idroidDevice.position)&&!handset.status().suspended,
+            "the next completed paused solve restores the tracked handset and palm together");
         handset.setNativeMenuOpen(true,true,true);
-        expect(handset.resolve(11,thirdPerson,400).applied,
+        expect(handset.resolve(11,thirdPerson,450).applied,
             "native Help/Pause still permits its spatial camera fallback without a new skin");
     }
     handsCamera.trackStereo({},rigEyes,true,100,hands);handsCamera.toggle();
@@ -4219,7 +5723,7 @@ int main(){
     expect(same(nativeTrackedPose(movedNativeHead,movingHead,held).position,nativeTrackedPose(nativeCamera,{},held).position),
            "head motion does not steer a stationary controller");
     const auto nativeRoot=nativeAffinePose(playerRoot);
-    HeadCamera rigCamera;rigCamera.configure(true,1,true);
+    auto& rigCamera=retainedCameras[5];rigCamera.configure(true,1,true);
     {
         HeadCamera occluded;occluded.configure(true,1,true);
         occluded.trackStereo({},rigEyes,true,300,{});occluded.toggle();
@@ -4355,6 +5859,21 @@ int main(){
             const RigContinuityKey key{1,2,3,4,5};
             const auto turn=[](float degrees){const float half=degrees*.00872664626f;
                 return Quat{0,std::sin(half),0,std::cos(half)};};
+            const Vec3 hip{0,.3f,-.58f},eye{0,.5f,0};
+            const ArmPose supportLeg{{{},{-.1f,.22f,-.58f}},{{},{-.1f,.30f,-.16f}},{{},{-.1f,-.09f,-.36f}}};
+            const auto crouchFit=fieldPostureAtEye(hip,eye,{0,1,0},true,{supportLeg,supportLeg});
+            const auto placedHip=crouchFit?compose(crouchFit->body,supportLeg.shoulder):Pose{};
+            expect(crouchFit&&same(compose(crouchFit->body,Pose{{},eye}).position,eye)
+                &&placedHip.position.y-supportLeg.wrist.position.y>.24f
+                &&compose(crouchFit->body,Pose{{},hip}).position.z>hip.z,
+                "field fit straightens only within the crouched support leg's travel and keeps the eye fixed");
+            BodyHeadingState inspecting;
+            inspecting.update({},turn(0),false,1,key);
+            const auto fixedWaist=inspecting.update({},turn(135),false,2,key,std::nullopt,false);
+            const auto turnedWaist=inspecting.update(turn(30),turn(135),false,3,key,std::nullopt,false);
+            expect(fixedWaist&&turnedWaist&&rotate(*fixedWaist,{0,0,1}).z>.999f
+                &&dot(rotate(*turnedWaist,{0,0,1}),rotate(turn(30),{0,0,1}))>.999f,
+                "looking at a holster preserves waist heading and still transports locomotion yaw");
             Vec3 previous{0,0,1};uint64_t tick=1;
             for(int direction:{1,-1})for(int step=0;step<=360;++step){
                 const auto heading=follow.update({},turn(static_cast<float>(step*direction)),false,++tick,key);
@@ -4477,6 +5996,32 @@ int main(){
         const auto turned=solveSpine(spine,Pose{{0,.70710678f,0,.70710678f},spine.wrist.position});
         expect(turned&&rotate(turned->pose.elbow.orientation,{0,0,1}).x>.99f,
             "spine orientation retains requested torso yaw around a vertical native chain");
+        const TrackedUpperBody tracked{{0,1.3f,.1f},{0,1.5f,.1f},
+            {{{0,1.4f,-.2f},{0,1.4f,.2f}}},{{{.2f,1.1f,-.2f},{-.2f,1.1f,.2f}}}};
+        const auto translated=tracked.inSpace(Pose{{0,1,0,0},{.1f,0,0}});
+        expect(same(translated.elbows[0],{-.1f,1.1f,.2f})&&same(translated.chest,{.1f,1.3f,-.1f}),
+            "body joints share the rigid eye and grip reference-space conversion");
+        const auto trackedSpine=solveSpine(spine,spine.wrist,nullptr,&tracked);
+        const auto ordinarySpine=solveSpine(spine,spine.wrist);
+        expect(trackedSpine&&ordinarySpine
+            &&same(trackedSpine->pose.wrist.position,ordinarySpine->pose.wrist.position)
+            &&rotate(trackedSpine->pose.elbow.orientation,{0,0,1}).x
+                >rotate(ordinarySpine->pose.elbow.orientation,{0,0,1}).x+.1f,
+            "tracked shoulder line turns the chest without moving the eye-side neck target");
+        const ArmPose trackedArm{Pose{{},{}},Pose{{},{.15f,-.2f,.1f}},Pose{{},{.4f,0,0}}};
+        const auto down=trackedArm.elbow.position;
+        const auto up=trackedElbowHint({},trackedArm.wrist.position,{.15f,.2f,0},down);
+        const auto lifted=solveArm(trackedArm,trackedArm.wrist,up);
+        expect(lifted&&lifted->pose.elbow.position.y>0&&same(lifted->pose.wrist.position,trackedArm.wrist.position)
+            &&near(dot(lifted->pose.elbow.position,lifted->pose.elbow.position),dot(down,down)),
+            "tracked elbow changes bend while retaining controller grip and native arm length");
+        expect(same(trackedElbowHint({},trackedArm.wrist.position,{.15f,0,0},down),down),
+            "an indeterminate straight-arm tracking bend retains the original IK hint");
+        const Pose clavicle{{},{-.12f,0,0}};
+        const auto shrunk=trackedClavicle(clavicle,trackedArm,trackedArm.wrist,{.1f,.2f,0});
+        const auto shoulder=compose(compose(shrunk,inverse(clavicle)),trackedArm.shoulder).position;
+        expect(shoulder.y>0&&near(dot(shoulder-clavicle.position,shoulder-clavicle.position),.0144f),
+            "tracked shoulder moves by rotating the existing clavicle at fixed length");
         const auto surface=headClearanceSurface({.03f,0,0},{},.14f);
         const auto safe=surface?outsideArmSurface({.03f,0,0},*surface):std::nullopt;
         expect(safe&&near(safe->x,.14f)&&!headClearanceSurface({.3f,0,0},{},.14f),"camera envelope stops a penetrating limb while retaining an unobstructed hand");
@@ -4496,6 +6041,35 @@ int main(){
             }
         }
         expect(shoulderClear&&handRetained,"captured cover reach clears the shoulder from the eyes without losing its hand target");
+        {
+            // Board reach with the left prosthetic. The observed shoulder
+            // retreated 105 mm during the last 59 mm of a forward stroke.
+            const Pose pivot{{},{-.045f,-.050f,.180f}};
+            const ArmPose boardArm{{{},{-.1835f,-.0227f,.2543f}},{{},{-.1765f,-.0971f,-.0199f}},
+                              {{},{-.169f,-.159f,-.264f}}};
+            const Vec3 eyes[]={{-.032f,0,0},{.032f,0,0}};
+            const auto radius=boardArm.shoulder.position-pivot.position;
+            int constrained{};
+            float worstRetreat{},lastZ=boardArm.shoulder.position.z;
+            for(int i=0;i<=180;++i){
+                const Pose request{{},{-.157f,-.170f,-.338f-.001f*i}};
+                auto projected=reachingClavicle(pivot,boardArm,request);
+                if(!projected){expect(false,"clavicle reaches toward board");break;}
+                const auto apply=[&](Pose pose){return compose(compose(pose,inverse(pivot)),boardArm.shoulder).position;};
+                auto point=apply(*projected);
+                if(const auto plane=headClearanceSurface(point,eyes[0],eyes[1],.18f)){
+                    ++constrained;
+                    projected=reachingClavicle(pivot,boardArm,request,&*plane);
+                    if(!projected){expect(false,"reach limit retains constrained shoulder");break;}
+                    point=apply(*projected);
+                }
+                worstRetreat=std::max(worstRetreat,point.z-lastZ);lastZ=point.z;
+                expect(near(dot(point-pivot.position,point-pivot.position),dot(radius,radius))
+                    &&!headClearanceSurface(point,eyes[0],eyes[1],.1799f),"board reach respects clavicle length and both eyes");
+            }
+            expect(constrained>0,"board stroke reaches the stereo head envelope");
+            expect(worstRetreat<.008f,"no shoulder pop when the extended hand meets the board");
+        }
         // Native cover sample: 18.0 cm from the midpoint still places the
         // shoulder only 15.4 cm from the right eye.
         const Vec3 capturedShoulder{-.16114673f,-.07050278f,-.03834737f};
@@ -4670,6 +6244,49 @@ int main(){
             closeForearmCuffs(native,openNative,openCut,lod,right,.452f,&fitted,&copies,.472f,&shading);
             expect(shading.recessedLoops==0,"missing native cross-section cannot admit recessed cuff geometry");
         }
+    }
+    // Exercise both mapped near cuffs on synthetic 14-corner rings. Keep the
+    // wrist and exterior identical to the unmapped mesh, including UV seams.
+    for(bool right:{false,true}){
+        const float sign=right?-1.f:1.f;
+        std::vector<Vec3> points;
+        const auto center=sna3CuffCenter(right);
+        for(float x:{.30f,.50f,.80f})for(unsigned i=0;i<14;++i){
+            const float angle=i*(6.2831853f/14.f);
+            points.push_back(center+Vec3{sign*x,.067f*std::cos(angle),.056f*std::sin(angle)});
+        }
+        for(unsigned i=0;i<28;++i)points.push_back({sign*.1f,.001f*i,0});
+        std::vector<uint16_t> original;
+        for(uint16_t ring=0;ring<2;++ring)for(uint16_t i=0;i<14;++i){
+            const uint16_t a=ring*14+i,b=ring*14+(i+1)%14,c=a+14,d=b+14;
+            original.insert(original.end(),{a,b,c,b,d,c});
+        }
+        original.resize(original.size()+12*3,0);
+        auto cut=original;
+        for(size_t at=0;at<28*3;at+=3)cut[at+1]=cut[at+2]=cut[at];
+        const std::array<ForearmIndexRange,1> range{{{0,original.size()}}};
+        std::vector<Vec3> fitted;
+        std::vector<std::array<uint16_t,2>> copies;
+        ForearmCuffShading shading;
+        const auto count=closeForearmCuffs(points,original,cut,range,right,.452f,&fitted,&copies,
+            .472f,&shading,points,CuffLining::sna3);
+        size_t edge{},inner{};
+        float low=1.f,high=0;
+        bool intact=count==40&&shading.recessedLoops==1&&copies.size()==42;
+        for(const auto copy:copies){
+            const auto p=fitted[copy[0]],n=shading.normals[copy[0]];
+            const auto uv=sna3CuffUV(p,n,right);
+            const bool bevel=n.y!=0||n.z!=0;
+            intact&=near(dot(n,n),1.f)&&std::abs(1024.f*uv[0]-(bevel?612.f:584.f))<=6.01f
+                &&std::abs(1024.f*uv[1]-(bevel?788.f:760.f))<=6.01f;
+            if(bevel){++edge;continue;}
+            ++inner;low=std::min(low,uv[0]);high=std::max(high,uv[0]);
+            const auto want=(points[copy[1]]-center)*(right?.72f:.80f);
+            intact&=near(p.x,sign*.484f)&&near(p.y-center.y,want.y)&&near(p.z-center.z,want.z);
+        }
+        for(size_t i=28;i<42;++i)intact&=same(points[i],fitted[i]);
+        expect(intact&&inner==14&&edge==28&&high-low>.005f,
+            "near leather sleeves have independently shaded rolled edges, projected lining and intact distal geometry");
     }
     // Captured ACC cross-body reach: its fully extended elbow circle lies
     // inside the head, so changing bend alone cannot produce a fresh rig.
@@ -5020,6 +6637,18 @@ int main(){
         expect(travelModeFromPlayerStatus(status)==TravelMode::onFoot,"inactive character parts cannot acquire stationary aim");
         set(145);set(4,false);
         expect(travelModeFromPlayerStatus(status)==TravelMode::onFoot,"non-standing action cannot acquire stationary aim");
+        set(5);
+        for(const auto action:std::array<uint16_t,2>{0x46,0x47}){
+            expect(travelModeFromPlayerStatus(status,65535,action)==TravelMode::nativeAction,
+                "crouched native stationary operator receives mounted controls");
+            set(90);
+            expect(travelModeFromPlayerStatus(status,65535,action)==TravelMode::onFoot,
+                "crouched wall cover keeps handheld controls while a mounted action retires");
+            set(90,false);
+        }
+        expect(travelModeFromPlayerStatus(status,65535,0)==TravelMode::onFoot,
+            "unidentified crouched action retains on-foot controls");
+        set(5,false);
         for(const auto stance:{4u,5u,6u}){
             auto walkerStatus=status;walkerStatus[0]|=1u<<stance;
             expect(travelModeFromPlayerStatus(walkerStatus,22528)==TravelMode::nativeAction,

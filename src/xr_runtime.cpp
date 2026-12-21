@@ -1,4 +1,5 @@
 #include "mgs5vr/xr_runtime.hpp"
+#include "mgs5vr/xr_body_tracking.hpp"
 #include "mgs5vr/cabin_studio_store.hpp"
 #include "mgs5vr/optic_native_lighting_probe.hpp"
 #include "mgs5vr/log.hpp"
@@ -21,9 +22,14 @@
 #include "mgs5vr/native_video.hpp"
 #include "mgs5vr/opening_selector.hpp"
 #include "mgs5vr/cabin_walk.hpp"
+#include "mgs5vr/small_animal.hpp"
 #include "mgs5vr/vehicle_weapon.hpp"
 #include "mgs5vr/vehicle_pedals.hpp"
 #include "mgs5vr/rocket_arm.hpp"
+#include "mgs5vr/hand_throw.hpp"
+#include "mgs5vr/body_draw.hpp"
+#include "mgs5vr/field_gear.hpp"
+#include "mgs5vr/field_collection.hpp"
 #include "mgs5vr/mounted_grip.hpp"
 #include "mgs5vr/eye_resampler.hpp"
 #include <Xinput.h>
@@ -34,6 +40,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <memory>
 #include <sstream>
@@ -122,6 +129,7 @@ struct Instance {
     std::string runtime;
     bool refreshControl{};
     bool touchPlusControllerProfile{};
+    bool bodyTracking{};
     Instance() {
         log("OpenXR loading runtime and enumerating extensions");
         uint32_t count=0;
@@ -135,6 +143,7 @@ struct Instance {
         if(touchPlusControllerProfile)enabled.push_back(XR_META_TOUCH_CONTROLLER_PLUS_EXTENSION_NAME);
         refreshControl=std::any_of(extensions.begin(),extensions.end(),[](const auto& x){return std::strcmp(x.extensionName,XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME)==0;});
         if(refreshControl)enabled.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
+        bodyTracking=openxr::enableBodyTrackingExtensions(extensions,enabled);
         XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO};
         strcpy_s(info.applicationInfo.applicationName,"MGS5VR native stereo experiment");
         strcpy_s(info.applicationInfo.engineName,"MGS5VR");
@@ -152,6 +161,7 @@ struct Instance {
         XrSystemGetInfo info{XR_TYPE_SYSTEM_GET_INFO}; info.formFactor=XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
         xrCheck(xrGetSystem(handle,&info,&system),"Get headset (power on/connect headset if unavailable)");
         xrCheck(xrGetSystemProperties(handle,system,&properties),"Read headset properties");
+        if(bodyTracking)bodyTracking=openxr::supportsBodyTracking(handle,system);
     }
     ~Instance() {
         if(handle){
@@ -167,6 +177,8 @@ struct Instance {
 struct Session {
     Instance& instance;
     XrSession handle{XR_NULL_HANDLE};
+    std::optional<openxr::BodyTracker> bodyTracker;
+    BodyTrackingStatus lastBodyTrackingStatus{};
     XrSpace local{XR_NULL_HANDLE}, view{XR_NULL_HANDLE}, floor{XR_NULL_HANDLE};
     XrActionSet actions{XR_NULL_HANDLE};
     XrAction grip{XR_NULL_HANDLE},aim{XR_NULL_HANDLE},recenter{XR_NULL_HANDLE};
@@ -208,10 +220,12 @@ struct Session {
     CinematicMenuNavigation cinematicMenuNavigation;
     IdroidFocusWeapon idroidFocusWeapon;
     bool lastMappedWeaponReady{},idroidTriggerReleaseRequired{};
+    GzWeaponHandoff gzWeaponHandoff;
+    GzInputState gzInput;
     WeaponTrackingContinuity weaponTrackingContinuity;
     IdroidHandUseController idroidHandUse;
     IdroidHandUse priorIdroidHandUse{IdroidHandUse::device};
-    bool priorIdroidTap{},handheldIdroidTapConsumed{};
+    IdroidMenuPress idroidMenuPress;
     uint64_t cabinStowUntil{},cabinHelpConfirmUntil{};
     uintptr_t cabinHelpOwner{};
     bool priorHandheldFree{},priorHandheldGrip{},priorIdroidRouting{};
@@ -231,6 +245,7 @@ struct Session {
     HospitalHeadLook hospitalHeadLook;
     OpticStabilizer opticStabilizer;
     float snapYaw{};
+    bool priorLoading{},priorCabinPlay{},priorTitleCabin{},priorCabinTransit{};
     OpticGate opticGate;
     bool priorBinocularSelected{};
     bool priorBButton{},priorOpticTracked{};
@@ -243,13 +258,20 @@ struct Session {
     float reportedMagnification{1};
     uint64_t hapticAt{};
     uint8_t wheelHeld{};
-    XrTime pendingLocalChange{};
+    std::deque<XrEventDataReferenceSpaceChangePending> localChanges;
+    Pose referenceFromLocal{};
+    uint64_t referenceChain{1};
     uint64_t referenceEpoch{1};
     uint64_t presentationEpoch{nextRigPresentationEpoch()};
     ControllerFrame controllerFrame{};
     OpeningSelector openingSelector;
+    OpeningContinueHandoff continueHandoff;
     bool titleNativeMenu{true};
+    TitlePanelRelease titlePanelRelease;
     CabinStudio cabinStudio;
+    std::array<CabinPullGesture,2> cabinPullGestures{};
+    std::array<uint64_t,4> cabinPullEpochs{};
+    uint64_t cabinPullGeneration{};
     NativeTextKeyboard textKeyboard;
     OpeningSelectorFrame openingFrame{};
     bool openingAssetsReady{};
@@ -281,6 +303,10 @@ struct Session {
         XrAction result; xrCheck(xrCreateAction(actions,&info,&result),"Create action"); return result;
     }
     void refreshControlLabels(){
+        pickerBound=controls.label("equipment.open")!="UNBOUND";
+        bodyDraw.configure(controls);
+        manualReload.configure({.01f*controls.setting("settings.ammo_pouch_x_cm"),
+            .01f*controls.setting("settings.ammo_pouch_y_cm"),.01f*controls.setting("settings.ammo_pouch_z_cm")});
         handheldActions=controls;handheldActions.suspend();
         editorActivation=controls;editorActivation.suspend();
         publishControlPromptBindings(controls);
@@ -464,6 +490,8 @@ struct Session {
         }
         XrSessionActionSetsAttachInfo attach{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};attach.countActionSets=1;attach.actionSets=&actions;
         xrCheck(xrAttachSessionActionSets(handle,&attach),"Attach actions");
+        if(instance.bodyTracking)bodyTracker.emplace(instance.handle,handle);
+        else log("OpenXR high-fidelity body tracking unavailable on this system");
     }
     void poll(){
         for(;;){
@@ -481,7 +509,8 @@ struct Session {
             if(buffer.type==XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING){
                 const auto& change=*reinterpret_cast<const XrEventDataReferenceSpaceChangePending*>(&buffer);
                 if(change.session==handle&&change.referenceSpaceType==XR_REFERENCE_SPACE_TYPE_LOCAL)
-                    pendingLocalChange=change.changeTime;
+                    localChanges.insert(std::upper_bound(localChanges.begin(),localChanges.end(),change.changeTime,
+                        [](XrTime time,const auto& pending){return time<pending.changeTime;}),change);
             }
             if(buffer.type!=XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED)continue;
             const auto& e=*reinterpret_cast<const XrEventDataSessionStateChanged*>(&buffer);
@@ -516,17 +545,27 @@ struct Session {
         if(!state.isActive||!std::isfinite(state.currentState.x)||!std::isfinite(state.currentState.y))return {};
         return {std::clamp(state.currentState.x,-1.0f,1.0f),std::clamp(state.currentState.y,-1.0f,1.0f)};
     }
+    std::optional<Vec3> throwVelocity;
     TrackedHand trackedHand(size_t n,XrTime time){
         TrackedHand result;
+        if(n==1)throwVelocity.reset();
         const auto locate=[&](XrAction action,XrSpace space,Pose& output){
             XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};info.action=action;info.subactionPath=hands[n];
             XrActionStatePose state{XR_TYPE_ACTION_STATE_POSE};xrCheck(xrGetActionStatePose(handle,&info,&state),"Read controller tracking state");
             if(!state.isActive)return false;
-            XrSpaceLocation pose{XR_TYPE_SPACE_LOCATION};xrCheck(xrLocateSpace(space,local,time,&pose),"Locate controller pose");
+            XrSpaceVelocity velocity{XR_TYPE_SPACE_VELOCITY};
+            XrSpaceLocation pose{XR_TYPE_SPACE_LOCATION};
+            if(n==1&&action==grip)pose.next=&velocity;
+            xrCheck(xrLocateSpace(space,local,time,&pose),"Locate controller pose");
             // Runtime-valid inferred poses remain usable when an idle Touch
             // controller temporarily loses optical tracking. Invalid poses
             // still release input; never extend a stale sample ourselves.
             if((pose.locationFlags&validPoseBits)!=validPoseBits||!valid(fromXr(pose.pose)))return false;
+            if((pose.locationFlags&XR_SPACE_LOCATION_POSITION_TRACKED_BIT)
+               &&(velocity.velocityFlags&XR_SPACE_VELOCITY_LINEAR_VALID_BIT)){
+                const auto v=velocity.linearVelocity;
+                throwVelocity=Vec3{v.x,v.y,v.z};
+            }
             output=fromXr(pose.pose);return true;
         };
         result.gripTracked=locate(grip,gripSpaces[n],result.grip);
@@ -537,8 +576,81 @@ struct Session {
         return result;
     }
     WeaponGripSmoothing weaponSmoothing;
+    HandThrow handThrow;
+    WristKit wristKit;
+    bool pickerBound{};
+    bool saveWristKit(KitKey button,int value){
+        const std::string_view key=button==KitKey::holsters?"settings.body_draw":
+            button==KitKey::throwing?"settings.hand_throw":"settings.manual_reload";
+        if(controlsPath.empty()||liveControls.pending())return false;
+        std::error_code ec;
+        const auto size=std::filesystem::file_size(controlsPath,ec);
+        if(ec||size>262144)return false;
+        std::ifstream file(controlsPath,std::ios::binary);
+        if(!file)return false;
+        const std::string baseline{std::istreambuf_iterator<char>{file},{}};
+        file.close();
+        ControlBindings current;
+        std::istringstream before(baseline);
+        if(!current.load(before).empty()||current.setting(key)!=controls.setting(key))return false;
+        const auto changed=replaceControlBinding(baseline,key,std::to_string(value));
+        std::string error;
+        LiveControls staged;
+        std::istringstream candidate(changed);
+        if(!staged.stage(candidate,key).empty()||!saveControlBinding(controlsPath,baseline,changed,error)){
+            log("Field Kit change declined: "+error);
+            return false;
+        }
+        // Use the binding editor's neutral-input transition. No chord or
+        // button is synthesized by a tap. The next tap reads this change too.
+        liveControls=std::move(staged);
+        controlsPollAt=steadyMilliseconds()+750;
+        log("Left wrist Field Kit saved "+std::string(key)+"="+std::to_string(value));
+        return true;
+    }
+    BodyDraw bodyDraw;
+    ManualReload manualReload;
+    ReloadHandoff reloadHandoff;
+    std::array<EmptyChamber,3> chambers{};
+    bool cycleTrigger{},cycleTriggerDown{},mustReleaseFire{};
+    void parkAmmoPouch(Vec3 position){
+        if(controlsPath.empty())return;
+        std::ifstream file(controlsPath,std::ios::binary);
+        if(!file)return;
+        const std::string baseline{std::istreambuf_iterator<char>{file},{}};
+        file.close();
+        auto changed=baseline;
+        const std::array coordinates{position.x,position.y,position.z};
+        for(size_t axis=0;axis<coordinates.size();++axis){
+            const std::string key=std::string("settings.ammo_pouch_")+"xyz"[axis]+"_cm";
+            changed=replaceControlBinding(std::move(changed),key,std::to_string(std::lround(coordinates[axis]*100)));
+        }
+        std::string error;
+        if(changed!=baseline&&!saveControlBinding(controlsPath,baseline,changed,error))
+            log("Manual reload pouch moved for this session only: "+error);
+    }
+    ReceiverContact receiverContact;
+    std::array<PouchDraw,2> pouchDraw{};
+    std::optional<HeadCameraSample> pouchSkin;
+    DeviceHolster binocularContact,idroidContact;
+    GearContact pocketContact;
+    bool pocketHeld{};
+    uintptr_t gearOwner{};
+    uint64_t gearEpoch{},gearActivation{},gearPresentation{};
+    bool bodyBinocularHeld{},receiverGrip{};
+    std::optional<ReceiverPull> receiverPull;
+    std::optional<HeadCameraSample> throwableContact;
+    bool drawFieldActive{};
+    std::optional<PointThrow> handRelease;
     VehiclePedalInput vehiclePedals;
     void suspendInput(XrTime time){
+        wristKit.close();
+        pocketContact={};pocketHeld=false;pouchDraw={};pouchSkin.reset();
+        manualReload.reset();reloadHandoff.reset();chambers={};cycleTrigger=false;cycleTriggerDown=true;
+        receiverContact={};binocularContact={};idroidContact={};receiverGrip=false;receiverPull.reset();
+        if(bodyBinocularHeld){bodyBinocularHeld=false;binocularSelected=false;}
+        bodyDraw.reset();cancelBodyDraw();drawFieldActive=false;throwableContact.reset();
+        handThrow={};handRelease.reset();
         controlsEditor.close();publishControlsEditor(controlsEditor.frame());editorActivation.suspend();
         requestCameraFreeze(false);
         cabinStudio.update(false,false,{}, {},{},steadyMilliseconds());
@@ -548,9 +660,11 @@ struct Session {
         if(priorFocused)presentationEpoch=nextRigPresentationEpoch();
         publishControlInputAudit({});
         controllerFrame=passiveControllerFrame(controllerFrame,time,referenceEpoch);
+        requestFullBodyVisibility(false);
         controllerFrame.vehicleView=nativeVehicleView();
         controllerFrame.presentationEpoch=presentationEpoch;
-        idroidBackRecovery.suspend();requestNativeIdroidClose(false);requestHandheldIdroidOpen(0);priorIdroidTap=handheldIdroidTapConsumed=false;nativeControls.suspend();
+        idroidBackRecovery.suspend();requestNativeIdroidClose(false);requestHandheldIdroidOpen(0);
+        idroidMenuPress={};gzWeaponHandoff={};gzInput={};nativeControls.suspend();
         snapControls.reset();smoothControls.reset();cabinTurn.reset();cinematicTurn.reset();rigControls.suspend();controls.suspend();
         idroidTabInput.update({},false,steadyMilliseconds());
         cinematicMenuNavigation.update({},false,steadyMilliseconds());
@@ -560,8 +674,9 @@ struct Session {
         idroidTriggerReleaseRequired=true;publishHandheldFocusedWeapon(false,steadyMilliseconds());
         vehiclePedals.reset();publishVehicleWeaponInput(false,false,false,steadyMilliseconds(),0);
         opticsControls.reset();opticGate.reset();opticStabilizer.reset();weaponSmoothing.reset();commandsControls.suspend();
-        openingSelector.reset();openingFrame={};priorFocused=false;priorRecenter=false;
+        openingSelector.reset();openingFrame={};continueHandoff={};priorFocused=false;priorRecenter=false;
         gamepadMailbox().publish({},false,steadyMilliseconds());
+        publishNativeFootStopOwner(0);
     }
     void syncInput(XrTime time,Pose& head,std::array<EyeView,2>& views,bool stereoTracked){
         if(!focused){suspendInput(time);return;}
@@ -604,7 +719,7 @@ struct Session {
             hand.thumbTouched=boolean(thumbTouch,hands[n]);
         }
         auto nativeStatus=headCamera().status();
-        const auto gzInput=gzInputState();
+        gzInput=gzInputState();
         // GZ has independent native menu owners. Route input from those live
         // owners while its native UI remains on the existing render path.
         // Do not activate TPP hooks or claim its physical iDroid adapter here.
@@ -613,11 +728,12 @@ struct Session {
             nativeStatus.nativeIdroidOpen=gzInput.menu&&gzInput.menu->idroid;
         }
         const bool liveIdroid=nativeStatus.nativeMenuOpen&&nativeStatus.nativeIdroidOpen;
-        const bool trackedControls=controllerRigEnabled()||(gzInput.player&&gzInput.menu.has_value());
+        const bool trackedControls=controllerRigEnabled()||(gzInput.playerOwner&&gzInput.menu.has_value());
         // GZ's own basic-action query admits ordinary foot controls. Mounted,
         // scripted and unrecognized actions keep their native camera axes.
-        const auto detectedMode=controllerRigEnabled()?nativeTravelMode():
-            gzInput.player?(gzInput.basicAction.value_or(false)?TravelMode::onFoot:TravelMode::nativeAction):TravelMode::unknown;
+        controllerFrame.nativeActionId=controllerRigEnabled()?nativePlayerAction():0;
+        const auto detectedMode=controllerRigEnabled()?nativeTravelMode(controllerFrame.nativeActionId):
+            gzInput.playerOwner?(gzInput.basicAction.value_or(false)?TravelMode::onFoot:TravelMode::nativeAction):TravelMode::unknown;
         const bool title=controllerRigEnabled()&&nativeTitleModeActive();
         const bool spatialTitle=title&&nativeTitleCabinMode()&&!manualScreenSelected&&!nativeGamepadActive();
         const bool loading=controllerRigEnabled()&&nativeLoadingTipsOpen();
@@ -630,7 +746,9 @@ struct Session {
         // Continue can close the title widget while TPP remains in its native
         // 40050 helicopter scene. Enter cabin play only after the Lua reader
         // confirms that mission and TitleMode is off; loading stays front-end.
-        cabinPlay=openingCabinEnabled()&&controllerRigEnabled()&&nativeCabinPlay()&&!title&&!loading;
+        const auto cabinState=nativeCabinState();
+        cabinPlay=openingCabinEnabled()&&controllerRigEnabled()&&cabinState!=NativeCabin::inactive&&!title&&!loading;
+        const bool departing=cabinPlay&&cabinState==NativeCabin::departing;
         const bool cabinTransit=openingCabinEnabled()&&controllerRigEnabled()&&nativeCabinTransit()
             &&!title&&!loading&&!scriptedDemo;
         // The native loading terminal is not a playable cabin.  Never turn a
@@ -641,7 +759,6 @@ struct Session {
         openingBackend=title;
         const auto mode=(cabinPlay||cabinTransit)&&!title&&detectedMode==TravelMode::unknown?TravelMode::onFoot:detectedMode;
         controllerFrame.vehicleMounted=detectedMode==TravelMode::vehicle;
-        controllerFrame.nativeActionId=controllerRigEnabled()?nativePlayerAction():0;
         controllerFrame.vehicleView=nativeVehicleView();
         controllerFrame.vehicleMounted=controllerFrame.vehicleMounted
             ||(controllerFrame.vehicleView.valid&&walkerGearMounted(controllerFrame.vehicleView.object));
@@ -742,7 +859,8 @@ struct Session {
         editorOpeningHeld=editorOpen;
         if(!editorAllowed&&controlsEditor.visible())controlsEditor.close();
         controlsEditor.update(editorPhysical,{controllerFrame.hands[0].aim,controllerFrame.hands[1].aim},
-            {controllerFrame.hands[0].aimTracked,controllerFrame.hands[1].aimTracked},editorMode,controls,now,referenceEpoch,!manualScreenSelected);
+            {controllerFrame.hands[0].aimTracked,controllerFrame.hands[1].aimTracked},editorMode,controls,now,referenceEpoch,!manualScreenSelected,
+            lastBodyTrackingStatus);
         if(const auto enabled=controlsEditor.takeVrRequest()){
             manualScreenSelected=!*enabled;
             const auto state=headCamera().status();
@@ -792,76 +910,187 @@ struct Session {
         controllerFrame.cabinDeployHint=cabinPlay&&!cabinTransit;
         // Physical props belong to the cabin scene, not the title menu's
         // transient focus publication. Native actions still require ready focus.
-        const bool titleCabin=spatialTitle&&openingCabinEnabled()&&!manualScreenSelected&&!nativeGamepadActive();
+        const bool titleCabin=spatialTitle&&openingCabinEnabled()&&!loading&&!avatarEditor&&!scriptedDemo;
+        controllerFrame.openingRoomRequested=titleCabin&&openingAssetsReady;
         const auto openingFocus=nativeTitleFocus();
         if(!title)titleNativeMenu=true;
         const auto cabinPublished=headCamera().publishedView();
-        const auto openingLayout=cabinPublished?cabinPublished->controllers.openingLayout:CabinLayout{};
+        const bool sameRoom=cabinPublished&&cabinPublished->controllers.openingWorldAnchored
+            &&cabinPublished->controllers.needsCabinAnchor()
+            &&cabinPublished->controllers.cabinPlay==cabinPlay;
+        const auto openingLayout=sameRoom?cabinPublished->controllers.openingLayout:CabinLayout{};
         auto propHands=controllerFrame.hands;
         const auto gearHands=cabinWeaponHands(now);
-        for(size_t side=0;side<2;++side)if(gearHands&(1u<<side)){
-            propHands[side].gripTracked=propHands[side].aimTracked=propHands[side].indexTipTracked=false;
-            propHands[side].squeeze=propHands[side].trigger=0;
-        }
-        const auto contactFrame=headCamera().publishedRigFrame(now);
-        if(contactFrame&&contactFrame->activation==nativeStatus.activation
+        const auto animalHands=titleCabin||cabinPlay?cabinAnimalContactHands(now):0;
+        // The prop simulation runs before the binding update. Reserve the
+        // switch chord now, including the neutral handoff out of Native Buttons.
+        const bool nativeReserved=nativeControls.exclusive()||controls.bindingChordHeld("system.native_buttons",physical);
+        // Losing ownership must be tracking loss to the cassette simulation.
+        // A tracked hand with zero squeeze would *insert* a guided cassette.
+        const bool tapeInput=openingAssetsReady&&openingLayout.verified&&!departing
+            &&(titleCabin?!titleNativeMenu:cabinPlay&&!nativeStatus.nativeMenuOpen)
+            &&stereoTracked&&!editorInputOwned&&!scriptedDemo&&!loading&&!binocularSelected
+            &&!manualScreenSelected&&!nativeGamepadActive()&&!nativeReserved
+            &&!(previousStudio&&previousStudio->available&&previousStudio->editor>=0);
+        for(size_t side=0;side<2;++side)
+            if(!tapeInput||((gearHands|animalHands)&(1u<<side)))propHands[side]={};
+        CabinTapeContacts tapeContacts{};
+        const auto contactFrame=headCamera().publishedRigFrame(steadyMilliseconds());
+        const bool freshContact=contactFrame&&contactFrame->activation==nativeStatus.activation
             &&contactFrame->controllers.referenceEpoch==referenceEpoch
             &&contactFrame->controllers.presentationEpoch==presentationEpoch
-            &&now>=contactFrame->sampleTime&&now-contactFrame->sampleTime<=100){
+            &&now>=contactFrame->sampleTime&&now-contactFrame->sampleTime<=100;
+        if(freshContact){
+            const auto& source=contactFrame->controllers;
             for(size_t side=0;side<2;++side){
-                propHands[side].indexTip=contactFrame->controllers.hands[side].indexTip;
+                propHands[side].indexTip=source.hands[side].indexTip;
                 propHands[side].indexTipTracked=propHands[side].gripTracked
-                    &&contactFrame->controllers.hands[side].indexTipTracked;
+                    &&source.hands[side].indexTipTracked;
+                if(!propHands[side].gripTracked||!source.hands[side].gripTracked
+                   ||!source.openingPropsActive||!source.openingWorldAnchored||!contactFrame->renderedPalmTracked[side]
+                   ||!openingLayout.verified||!source.openingBench.grips[side].acquiredAt
+                   ||source.openingBench.layout.generation!=openingLayout.generation)continue;
+                const auto cabinFromNative=inverse(source.openingWorldOrigin);
+                const auto input=nativeTrackedPose(contactFrame->nativePose,contactFrame->headPose,source.hands[side].grip);
+                tapeContacts[side]=cabinTapeContact(source.openingBench,side,compose(cabinFromNative,input),
+                    compose(cabinFromNative,contactFrame->renderedPalms[side]));
             }
-        }
-        if(editorInputOwned)for(auto& hand:propHands)hand.squeeze=hand.trigger=0;
-        if(titleCabin&&titleNativeMenu)for(auto& hand:propHands){
-            hand.gripTracked=hand.aimTracked=hand.indexTipTracked=false;
-            hand.squeeze=hand.trigger=0;
         }
         if(previousStudio&&previousStudio->available){
             const auto& prior=*previousStudio;
             for(size_t side=0;side<2;++side)
                 if(prior.cameraHand==static_cast<int>(side)||prior.markerHand==static_cast<int>(side)
                     ||std::any_of(prior.papers.begin(),prior.papers.end(),[&](const auto& paper){return paper.hand==static_cast<int>(side);})){
-                    propHands[side].gripTracked=false;propHands[side].squeeze=propHands[side].trigger=0;
+                    propHands[side]={};
                 }
         }
+        CabinPullInput pull;
+        const auto cabinOrigin=headCamera().openingTrackingOrigin(now);
+        const bool pullAvailable=tapeInput&&openingAssetsReady&&cabinOrigin&&openingLayout.verified
+            &&!nativeStatus.nativeMenuOpen&&previousStudio&&previousStudio->available&&previousStudio->cabin;
+        const std::array<uint64_t,4> pullEpochs{openingLayout.generation,referenceEpoch,presentationEpoch,cabinPlay?2u:1u};
+        if(!pullAvailable)cabinPullGestures={};
+        else {
+            if(cabinPullEpochs!=pullEpochs){
+                cabinPullEpochs=pullEpochs;++cabinPullGeneration;cabinPullGestures={};
+            }
+            pull.generation=cabinPullGeneration;
+            if(openingFrame.bench.layout.generation==openingLayout.generation){
+                std::array<CabinPullTarget,8+studioPaperLimit> targets{};
+                size_t count=0;
+                const auto fromAnchor=inverse(openingLayout.room);
+                const auto fromLocal=inverse(compose(*cabinOrigin,openingLayout.room));
+                for(size_t i=0;i<openingFrame.bench.tapes.size();++i){
+                    const auto& tape=openingFrame.bench.tapes[i];
+                    if(tape.hand<0&&(tape.state==CabinTapeState::resting||tape.state==CabinTapeState::falling))
+                        targets[count++]={{CabinPropKind::tape,static_cast<uint32_t>(i)},compose(fromAnchor,tape.pose),cabinTapeHalf};
+                }
+                if(previousStudio->cameraHand<0)
+                    targets[count++]={{CabinPropKind::camera,0},compose(inverse(previousStudio->roomTracking),previousStudio->camera),studioCameraHalf};
+                if(previousStudio->markerHand<0)
+                    targets[count++]={{CabinPropKind::marker,0},previousStudio->marker,studioMarkerHalf};
+                for(const auto& paper:previousStudio->papers)
+                    if(paper.hand<0&&!paper.field&&!paper.pinned&&paper.id!=previousStudio->outputPaper)
+                        targets[count++]={{CabinPropKind::paper,paper.id},paper.pose,studioPaperHalf(paper.photo!=0)};
+                const bool binocularChord=controls.bindingChordHeld("gameplay.equip_binoculars",physical);
+                for(size_t side=0;side<2;++side){
+                    const auto& hand=propHands[side];
+                    const bool tapeHeld=std::any_of(openingFrame.bench.tapes.begin(),openingFrame.bench.tapes.end(),
+                        [&](const auto& tape){return tape.hand==static_cast<int>(side);});
+                    bool pulse=false;
+                    pull.take[side]=cabinPullGestures[side].update(compose(fromLocal,hand.grip),compose(fromLocal,hand.aim),
+                        hand.squeeze,hand.gripTracked&&hand.aimTracked&&hand.trigger<=.25f&&!tapeHeld
+                            &&!binocularChord,
+                        std::span(targets).first(count),now,pulse);
+                    if(pulse)pull.hapticMask|=uint8_t(1u<<side);
+                }
+                if(pull.take[0]&&pull.take[0]==pull.take[1])pull.take[1].reset();
+            }
+        }
         if(titleCabin)openingFrame=openingSelector.update(true,openingAssetsReady,false,head,propHands,now,
-            headCamera().openingTrackingOrigin(now),openingFocus,openingLayout);
+            cabinOrigin,tapeInput?openingFocus:OpeningNativeFocus{},openingLayout,pull,tapeContacts);
         else if(cabinPlay)openingFrame=openingSelector.updateCabin(true,head,propHands,now,
-            headCamera().openingTrackingOrigin(now),openingLayout);
+            cabinOrigin,openingLayout,pull,tapeContacts);
         else {
             // Native title focus can disappear for one publication while the
             // same cabin is still loaded. Suppress actions, but keep its props.
             if(!title||loading)openingSelector.reset();
+            else openingSelector.cancelRoute();
             openingFrame={};
         }
-        controllerFrame.openingPropsActive=openingAssetsReady&&openingLayout.verified&&(openingFrame.active||openingFrame.cabinActive);
-        controllerFrame.openingSelector=titleCabin&&openingFrame.active&&openingFocus.ready;
-        controllerFrame.openingNativeMenu=titleCabin&&titleNativeMenu;
+        controllerFrame.openingPropsActive=openingAssetsReady&&openingLayout.verified&&!departing
+            &&(openingFrame.active||openingFrame.cabinActive);
+        controllerFrame.openingSelector=titleCabin&&controllerFrame.openingPropsActive&&openingFocus.ready;
+        controllerFrame.openingNativeMenu=titleCabin&&(titleNativeMenu||nativeControls.exclusive()
+            ||!controllerFrame.openingPropsActive);
         controllerFrame.openingSelection=controllerFrame.openingSelector?openingFrame.selection:-1;
         controllerFrame.openingBench=openingFrame.bench;
-        controllerFrame.openingOrigin=(controllerFrame.openingSelector||cabinPlay)?openingFrame.origin:Pose{};
+        controllerFrame.openingOrigin=controllerFrame.needsCabinAnchor()?openingFrame.origin:Pose{};
         std::array<StudioHand,2> studioHands{};
         for(size_t side=0;side<2;++side){const auto& hand=controllerFrame.hands[side];
             studioHands[side]={hand.grip,hand.aim,hand.gripTracked,hand.aimTracked,hand.squeeze,hand.trigger};
-            if((gearHands&(1u<<side))||std::any_of(openingFrame.bench.tapes.begin(),openingFrame.bench.tapes.end(),[&](const auto& tape){return tape.hand==static_cast<int>(side);}))
+            if(freshContact){
+                const auto& source=contactFrame->controllers.hands[side];
+                studioHands[side].indexTip=source.indexTip;
+                studioHands[side].indexTipTracked=source.indexTipTracked&&source.gripTracked;
+                const auto& rendered=contactFrame->controllers.studio;
+                if(rendered&&rendered->available&&previousStudio&&previousStudio->available
+                    &&rendered->cabin==previousStudio->cabin&&contactFrame->renderedPalmTracked[side]
+                    &&sameStudioObject(*rendered,*previousStudio,side))
+                    studioHands[side].palmCorrection=rendered->palmCorrection[side];
+            }
+            if(((gearHands|animalHands)&(1u<<side))||std::any_of(openingFrame.bench.tapes.begin(),openingFrame.bench.tapes.end(),[&](const auto& tape){return tape.hand==static_cast<int>(side);}))
                 studioHands[side].tracked=studioHands[side].aimTracked=false;
         }
         const bool studioCabin=controllerFrame.openingPropsActive;
-        const bool studioAllowed=!controllerFrame.openingNativeMenu&&!editorInputOwned&&!loading&&!scriptedDemo&&!avatarEditor&&!nativeGamepadActive()&&!manualScreenSelected
-            &&!nativeStatus.nativeMenuOpen&&!binocularSelected
-            &&(studioCabin||(nativeStatus.active&&!title&&!nativeStatus.nativeMenuOpen
+        const bool studioAllowed=stereoTracked&&!controllerFrame.openingNativeMenu&&!editorInputOwned&&!loading&&!departing&&!scriptedDemo&&!avatarEditor&&!nativeGamepadActive()&&!manualScreenSelected
+            &&!nativeStatus.nativeMenuOpen&&!binocularSelected&&!nativeReserved
+            &&(studioCabin||(nativeStatus.active&&!title&&!cabinPlay&&!cabinTransit&&!nativeStatus.nativeMenuOpen
                 &&!controllerFrame.vehicleMounted&&!controllerFrame.optic.held));
         const auto studioRoom=studioCabin?compose(openingFrame.origin,openingLayout.room):Pose{};
+        const auto contactTime=steadyMilliseconds();
+        const auto loadout=fieldLoadout(nativeStatus.sourcePlayerOwner,nativeStatus.activation,contactTime);
+        if(contactFrame&&((contactFrame->itemPocket&&contactFrame->controllers.fieldGear)
+           ||contactFrame->controllers.manualReload))pouchSkin=contactFrame;
+        // Never compete using a palm from a later skin, or let an old loadout
+        // win a squeeze while the new field assembly is being published.
+        if(pouchSkin&&(!loadout||pouchSkin->playerOwner!=loadout->owner||pouchSkin->activation!=loadout->activation
+            ||pouchSkin->controllers.referenceEpoch!=referenceEpoch||pouchSkin->controllers.presentationEpoch!=presentationEpoch
+            ||pouchSkin->controllers.fieldWeapons!=loadout->weapons||pouchSkin->controllers.fieldPockets!=loadout->pockets
+            ||!pouchSkin->controllers.presentationFocused||pouchSkin->menuOpen||pouchSkin->menuGeneration!=nativeStatus.menuGeneration
+            ||contactTime<pouchSkin->sampleTime||contactTime-pouchSkin->sampleTime>350))pouchSkin.reset();
+        std::array<bool,2> nearCompartment{},nearDevice{};
+        bool atFirearmMount=false;
+        if(pouchSkin&&studioAllowed&&!studioCabin&&!cabinTransit&&!cabinPlay&&!bodyDraw.teaching()&&bodyDraw.enabled()){
+            for(size_t side=0;side<2;++side){
+                if(!pouchSkin->renderedPalmTracked[side]||!controllerFrame.hands[side].gripTracked||cabinStudio.ownsHand(side))continue;
+                const auto& palm=pouchSkin->renderedPalms[side];
+                const auto& accessory=side?pouchSkin->binocularMount:pouchSkin->idroidMount;
+                const auto target=nearestGear(side,palm.position,pouchSkin->pouchContents,pouchSkin->mountedReceivers,
+                                              accessory,side?binocularPrimarySocket:Vec3{});
+                const bool lockedPouch=pouchDraw[side].holding();
+                const bool lockedGun=side&&(receiverGrip||bodyDraw.pullingFirearm());
+                const bool lockedDevice=(side?binocularContact:idroidContact).holding();
+                nearCompartment[side]=lockedPouch||(!lockedGun&&!lockedDevice&&target.kind==GearKind::compartment);
+                nearDevice[side]=lockedDevice||(!lockedGun&&!lockedPouch&&target.kind==GearKind::device);
+                if(side&&pouchSkin->drawReference&&!lockedPouch&&!lockedDevice){
+                    const auto torsoPalm=relativePose(*pouchSkin->drawReference,palm);
+                    atFirearmMount=lockedGun||target.kind==GearKind::receiver||
+                        (target.kind==GearKind::none&&bodyDraw.firearmDistanceSquared(torsoPalm.position)<.13f*.13f);
+                }
+                if((side&&atFirearmMount)||nearDevice[side]||nearCompartment[side])studioHands[side].squeeze=0;
+            }
+        }
         std::optional<Pose> studioHolster;
         if(studioAllowed&&!studioCabin&&!cabinPlay&&!cabinTransit&&mode==TravelMode::onFoot){
-            // The pickup target uses the holster from the latest admitted
-            // body/skin transaction in this LOCAL reference space. The next
-            // native skin publication rejoins its camera to its own hip pose.
-            const auto source=headCamera().publishedRigFrame(now);
-            if(source&&source->body.valid&&source->activation==nativeStatus.activation
+            // Use the same admitted skin as the gun and pocket contacts.
+            // Re-reading with the earlier input timestamp can reject a skin
+            // completed mid-poll and cancel a real touch before the grip edge.
+            // The standalone camera also works with body draw switched off.
+            const auto* source=pouchSkin?&*pouchSkin:contactFrame?&*contactFrame:nullptr;
+            if(source&&contactTime>=source->sampleTime&&contactTime-source->sampleTime<=150
+                &&source->playerOwner==nativeStatus.sourcePlayerOwner&&source->menuGeneration==nativeStatus.menuGeneration
+                &&!source->menuOpen&&(source->body.valid||source->drawReference.has_value())&&source->activation==nativeStatus.activation
                 &&source->controllers.referenceEpoch==referenceEpoch
                 &&source->controllers.presentationEpoch==presentationEpoch
                 &&source->controllers.presentationFocused&&source->controllers.studio
@@ -869,7 +1098,7 @@ struct Session {
                 studioHolster=source->controllers.studio->fieldCameraHolster;
         }
         controllerFrame.studio=cabinStudio.update(studioAllowed,studioCabin,head,studioRoom,studioHands,now,completedStudioPhoto(),
-            studioAllowed&&nativeStatus.active&&!title,cameraFreezeState(),studioHolster);
+            studioAllowed&&nativeStatus.active&&!title&&!gzInput.enabled,cameraFreezeState(),studioHolster,pull);
         if(previousStudio&&previousStudio->cameraCandidateMask&&!controllerFrame.studio->cameraCandidateMask
             &&controllerFrame.studio->cameraHand<0){
             log("Gear camera candidate lost: allowed="+std::to_string(studioAllowed)
@@ -883,16 +1112,13 @@ struct Session {
         requestCameraFreeze(controllerFrame.studio->freezeRequested||controlsEditor.visible(),nativeStatus.activation,referenceEpoch);
         controllerFrame.cameraWorldFrozen=cameraWorldFrozen();
         saveCabinStudio(controllerFrame.studio);
-        const bool profileKeyboard=stereoTracked&&!editorInputOwned&&!loading&&!manualScreenSelected&&!nativeGamepadActive()
+        const bool profileKeyboard=stereoTracked&&!editorInputOwned&&!loading&&!manualScreenSelected&&!nativeGamepadActive()&&!nativeReserved
             &&nativeStatus.active&&nativeProfileMenuActive()&&nativeTextInputReady();
         const auto keyboard=textKeyboard.update(profileKeyboard,head,studioHands,presentationEpoch,referenceEpoch,nativeStatus.activation);
         if(keyboard->available){controllerFrame.studio=keyboard;
             if(const auto key=textKeyboard.takeKey();key.character)
                 queueNativeTextKey(key.character,presentationEpoch,referenceEpoch,nativeStatus.activation);
         }else {publishNativeTextPanel(false);cancelNativeTextKeys();}
-        if(openingFrame.pulse==OpeningPulse::confirm&&openingFrame.selection>=0
-           &&static_cast<size_t>(openingFrame.selection)<openingTapeLabels.size())
-            log("Opening tape confirmed native title action: "+std::string(openingTapeLabels[openingFrame.selection]));
         if(openingFrame.blocked&&openingFrame.selection>=0
            &&static_cast<size_t>(openingFrame.selection)<openingTapeLabels.size())
             log("Opening tape blocked by native safety policy: "+std::string(openingTapeLabels[openingFrame.selection]));
@@ -922,11 +1148,31 @@ struct Session {
         controllerFrame.menuQuadTilt=controls.setting("settings.menu_quad_tilt_degrees");
         controllerFrame.playerHeightOffset=controls.setting("settings.player_height_offset_cm")*.01f;
         controllerFrame.playerPosture=nativePlayerPosture();
-        controllerFrame.fullBody=controls.setting("settings.full_body")!=0;
+        const auto bodyMode=controls.setting("settings.full_body");
+        const bool bodyTrackingEnabled=controls.setting("settings.body_tracking")!=0;
+        controllerFrame.fullBody=bodyMode!=0;
+        controllerFrame.nativePostureIk=bodyMode==2;
+        controllerFrame.anatomicalBodyCamera=controllerRigEnabled()||controllerFrame.fullBody;
+        if(!bodyTrackingEnabled){
+            controllerFrame.bodyTrackingStatus={BodyTrackingState::disabled,false,bodyTracker.has_value(),false,false};
+        }else if(stereoTracked&&controllerRigEnabled()){
+            if(const auto simulated=bodyTrackingOverrideSnapshot(now)){
+                controllerFrame.trackedUpperBody=simulated;
+                controllerFrame.bodyTrackingStatus={BodyTrackingState::simulated,true,true,true,true,2,1.f,0,0};
+            }else if(bodyTracker){
+                controllerFrame.trackedUpperBody=bodyTracker->locate(local,time);
+                controllerFrame.bodyTrackingStatus=bodyTracker->status();
+            }else {
+                controllerFrame.bodyTrackingStatus={BodyTrackingState::unavailable,true,false,false,false};
+            }
+        }else {
+            controllerFrame.bodyTrackingStatus={bodyTracker?BodyTrackingState::inactive:BodyTrackingState::unavailable,true,bodyTracker.has_value(),false,false};
+        }
+        lastBodyTrackingStatus=controllerFrame.bodyTrackingStatus;
         controllerFrame.coverAssistance=controls.setting("settings.cover_assistance")!=0;
         controllerFrame.seatedMode=controls.setting("settings.seated_mode")!=0;
         controllerFrame.cinematicFreeMove=controls.setting("settings.cinematic_free_move")!=0;
-        requestFullBodyVisibility(controllerFrame.fullBody);
+        requestFullBodyVisibility(controllerFrame.drawsFullBody());
         controllerFrame.eyepatch=controls.setting("settings.eyepatch")!=0;
         controllerFrame.rocketArmScreen=controls.setting("settings.rocket_arm_screen")!=0;
         controllerFrame.rocketArmScreenWidth=controls.setting("settings.rocket_arm_screen_width_cm")/100.f;
@@ -947,6 +1193,9 @@ struct Session {
         controllerFrame.binocularMarkDwellMs=static_cast<uint64_t>(controls.setting("settings.binocular_mark_dwell_ms"));
         const bool cabinControlsReady=(cabinPlay||cabinTransit)&&!loading;
         const auto idroidPopup=nativePopupSnapshot();
+        // Daily rewards can own Confirm while the ordinary popup reader is
+        // clear. The Lua presentation reader recognizes that second owner.
+        const bool menuOverlay=controllerRigEnabled()&&(nativeSceneMenuActive()||idroidPopup.active==true);
         const auto idroidTutorial=nativeIdroidTutorialMode();
         const auto idroidBorrow=handheldIdroidBorrow(now);
         const bool borrowedIdroid=idroidBorrow.player&&idroidBorrow.activation==nativeStatus.activation;
@@ -974,7 +1223,7 @@ struct Session {
             &&handUseRig->controllers.referenceEpoch==referenceEpoch
             &&handheldIdroidOwned(handUseRig->playerOwner,nativeStatus.activation);
         const bool idroidPhysicalCoexist=idroidRouting&&uiOnlyIdroid&&handUseOwner
-            &&!loading&&!scriptedDemo&&!nativePauseMenuOpen()&&idroidPopup.active&&!*idroidPopup.active
+            &&!loading&&!scriptedDemo&&!nativePauseMenuOpen()&&!menuOverlay&&idroidPopup.active==false
             &&idroidTutorial&&*idroidTutorial==0;
         controllerFrame.handheldMenuCoexist=idroidPhysicalCoexist;
         const bool requestedIdroidFocus=idroidRouting&&controls.heldModifier("system.idroid_focus",physical);
@@ -1029,7 +1278,7 @@ struct Session {
             &&handheldFocusedWeaponRoutingAvailable()&&handUseOwner&&handUseRig->nativeFirearmActive
             &&!binocularSelected,idroidFocus,readyHeld,lastMappedWeaponReady);
         publishHandheldFocusedWeapon(focusedWeapon,now);
-        const bool idroidFree=idroidRouting&&!idroidFocus&&nativeIdroidOverlayOnly()
+        const bool idroidFree=idroidRouting&&!idroidFocus&&!menuOverlay&&nativeIdroidOverlayOnly()
             &&idroidPopup.active&&!*idroidPopup.active&&idroidTutorial&&*idroidTutorial==0;
         const bool handheldGameplayResumed=idroidFree&&!priorHandheldFree;
         priorHandheldFree=idroidFree;
@@ -1055,11 +1304,26 @@ struct Session {
         // it is centered. Preserve that stick across disembark so walking resumes
         // when the native exit action finishes. ACC/menu/loading owners still
         // require release through their distinct context and state bits.
+        const bool titleRack=controllerFrame.openingSelector&&!controllerFrame.openingNativeMenu;
         const uint32_t axisOwner=static_cast<uint32_t>(controlContext)
             |(uint32_t(idroidFocus)<<4)|(uint32_t(idroidRouting)<<5)
             |(uint32_t(cabinPlay)<<6)|(uint32_t(scriptedDemo)<<7)|(uint32_t(loading)<<8)
-            |(uint32_t(rocketFlightOwned)<<9);
-        const auto routedPhysical=axisOwnership.update(physical,axisOwner);
+            |(uint32_t(rocketFlightOwned)<<9)|(uint32_t(titleRack)<<10);
+        auto routedPhysical=axisOwnership.update(physical,axisOwner);
+        // The offhand trigger normally opens the picker. Only a fresh press
+        // at the waiting action can borrow it. Keep ownership until release
+        // even if the action leaves the hand or a skin is interrupted.
+        const int reloadMode=static_cast<int>(controls.setting("settings.manual_reload"));
+        const bool leftTriggerDown=physical.buttons[9]>(cycleTriggerDown?.10f:.22f);
+        if(!leftTriggerDown)cycleTrigger=false;
+        if(leftTriggerDown&&!cycleTriggerDown&&reloadMode&&readyHeld&&mode==TravelMode::onFoot
+           &&controlContext==ControlContext::gameplay&&pouchSkin&&pouchSkin->reloadRig
+           &&contactTime-pouchSkin->sampleTime<=150&&pouchSkin->renderedPalmTracked[0]
+           &&controllerFrame.hands[0].gripTracked&&!liveIdroid&&!binocularSelected&&!nativeGamepadActive()
+           &&!cabinStudio.ownsHand(0)&&canCycleAt(*pouchSkin->reloadRig,manualReload.state(),pouchSkin->renderedPalms[0]))
+            cycleTrigger=true;
+        cycleTriggerDown=leftTriggerDown;
+        if(cycleTrigger)routedPhysical.buttons[9]=0;
         if(priorIdroidRouting&&!idroidRouting){
             // Native closing precedes both Terminal Stop and the menu flag.
             // A held Back/focus chord must not become generic menu
@@ -1072,7 +1336,7 @@ struct Session {
             handheldActions.requireRelease(closingInputs,carriedWeapon);
         }
         priorIdroidRouting=idroidRouting;
-        controls.update(routedPhysical,controlContext,now);
+        controls.update(routedPhysical,controlContext,now,titleRack);
         if(idroidPhysicalCoexist&&handheldActions.active("gameplay.reload")&&handUse==IdroidHandUse::reload
                 &&!borrowedReloadSent)
             borrowedReloadPending=true;
@@ -1095,31 +1359,119 @@ struct Session {
             return controls.active(name);
         };
         const bool idroidTap=activeControl("system.idroid");
-        if(!idroidTap)handheldIdroidTapConsumed=false;
-        const bool titleMenuToggle=titleCabin&&openingFocus.ready&&!editorInputOwned&&!nativeInput.exclusive;
-        if(titleMenuToggle&&idroidTap&&!priorIdroidTap){
-            titleNativeMenu=!titleNativeMenu;
-            controllerFrame.openingNativeMenu=titleNativeMenu;
-        }
+        const bool titleMenuToggle=controllerFrame.openingSelector&&!editorInputOwned&&!nativeInput.exclusive;
         // Help can suspend the camera's iDroid presentation while the native
         // terminal is still open. Stow ownership follows the terminal, not
         // liveIdroid's camera/presentation flags.
         const bool terminalOpenForStow=nativeIdroidOpen();
+        const bool noticeOwnsMenu=menuOverlay&&(cabinControlsReady||terminalOpenForStow||borrowedIdroid);
         const bool cabinStowTap=cabinControlsReady&&terminalOpenForStow&&!uiOnlyIdroid&&!nativeInput.exclusive;
         const bool fieldIdroidOpen=controllerFrame.handheldMenus&&handheldMenuRoutingAvailable()
             &&gameplayContext&&!cabinPlay&&!nativeStatus.nativeMenuOpen
             &&rigControls.equipmentPhase()==0&&!commandsControls.active()&&!nativeInput.exclusive
-            &&!nativeGamepadActive()&&idroidPopup.active&&!*idroidPopup.active&&idroidTutorial&&*idroidTutorial==0;
+            &&!nativeGamepadActive()&&!menuOverlay&&idroidPopup.active==false&&idroidTutorial&&*idroidTutorial==0;
+        const bool vrMenuOwner=noticeOwnsMenu||titleMenuToggle||uiOnlyIdroid||borrowedIdroid||fieldIdroidOpen
+            ||(cabinStowTap&&nativePauseMenuOpen());
+        const auto menuPress=idroidMenuPress.update(idroidTap,vrMenuOwner,
+            cabinControlsReady?std::optional<bool>{terminalOpenForStow}:std::nullopt);
+        const bool switchingTitlePanel=titleMenuToggle&&(menuPress.began||openingFrame.showNativeChoice);
+        if(switchingTitlePanel)titleNativeMenu=openingFrame.showNativeChoice||!titleNativeMenu;
+        if(titleCabin&&(switchingTitlePanel||nativeInput.exclusive)){
+            controllerFrame.openingNativeMenu=titleNativeMenu||nativeInput.exclusive;
+            openingSelector.cancelRoute();
+            openingFrame.pulse=OpeningPulse::none;
+        }
+        const bool fieldContext=loadout&&priorFocused&&gameplayContext&&stereoTracked
+            &&mode==TravelMode::onFoot&&!nativeStatus.suspended&&!nativeStatus.nativeMenuOpen&&!liveIdroid
+            &&!nativeInput.exclusive&&!cabinPlay&&!cabinTransit&&!editorInputOwned&&!rocketFlightOwned;
+        controllerFrame.fieldIdroidAvailable=fieldIdroidOpen;
+        controllerFrame.fieldGear=fieldContext&&(bodyDraw.enabled()||bodyDraw.teaching());
+        controllerFrame.manualReload=fieldContext&&reloadMode&&!bodyDraw.teaching()&&readyHeld&&!binocularSelected;
+        if(loadout){
+            controllerFrame.fieldWeapons=loadout->weapons;controllerFrame.fieldPockets=loadout->pockets;
+            controllerFrame.fieldRounds=loadout->rounds;
+            controllerFrame.launcherRounds=loadout->launcherRounds;
+        }
+        if(gearOwner!=nativeStatus.sourcePlayerOwner||gearActivation!=nativeStatus.activation
+           ||gearEpoch!=referenceEpoch||gearPresentation!=presentationEpoch){
+            pocketContact={};pocketHeld=false;pouchDraw={};
+            receiverContact={};binocularContact={};idroidContact={};receiverGrip=false;receiverPull.reset();
+            bodyDraw.reset();cancelBodyDraw();manualReload.reset();reloadHandoff.reset();chambers={};
+            handThrow={};handRelease.reset();throwableContact.reset();wristKit.close();
+            if(bodyBinocularHeld){bodyBinocularHeld=false;binocularSelected=false;}
+            gearOwner=nativeStatus.sourcePlayerOwner;gearActivation=nativeStatus.activation;gearEpoch=referenceEpoch;
+            gearPresentation=presentationEpoch;
+        }
+        const bool gearRig=controllerFrame.fieldGear&&pouchSkin&&pouchSkin->drawReference
+            &&contactTime-pouchSkin->sampleTime<=150;
+        const bool gearBindings=controlContext==ControlContext::gameplay&&!idroidTap
+            &&!activeControl("system.pause")&&!activeControl("system.recenter")&&!activeControl("system.toggle_vr")
+            &&!controls.bindingChordHeld("gameplay.equip_binoculars",physical)
+            &&!controls.bindingChordHeld("gameplay.reload",physical)
+            &&!activeControl("gameplay.switch_weapon")&&!activeControl("equipment.open")
+            &&!bodyDraw.teaching()&&!controllerFrame.cameraWorldFrozen&&controllerFrame.studio
+            &&!controllerFrame.studio->freezeRequested;
+        const bool gearInput=gearRig&&gearBindings;
+        const bool pocketGrip=controls.heldModifier("gameplay.support_grip",physical);
+        const auto* reloadRig=controllerFrame.manualReload&&gearBindings&&pouchSkin&&pouchSkin->reloadRig
+            &&pouchSkin->renderedPalmTracked[0]&&controllerFrame.hands[0].gripTracked
+            &&!(controllerFrame.studio->inputMask&1)&&!idroidContact.holding()&&!pouchDraw[0].holding()&&!pocketHeld
+            &&!activeControl("gameplay.reload")?&*pouchSkin->reloadRig:nullptr;
+        // The native weapon can be busy with its automatic reload while the
+        // player is still reaching for the spare. Keep the obligation on this
+        // assembly across a stow, never on a different slot or on the menu.
+        if(!reloadMode||nativeGamepadActive()||nativeInput.exclusive)chambers={};
+        const auto resource=fieldContext&&pouchSkin&&pouchSkin->weaponRig.resourceAccepted
+            &&contactTime-pouchSkin->sampleTime<=150?pouchSkin->weaponRig.resourceHandle:0u;
+        const auto equipment=(resource>>5)&0x7ffu;
+        const auto assembly=nativeCustomWeaponAssembly(equipment);
+        auto* chamber=assembly&&loadout->weapons[*assembly%3]==equipment?&chambers[*assembly%3]:nullptr;
+        const bool launcher=pouchSkin&&pouchSkin->reloadRig&&pouchSkin->reloadRig->id.barrel;
+        const int rounds=chamber?(launcher?loadout->launcherRounds:loadout->rounds)[*assembly%3]:-1;
+        const bool firing=controls.value("gameplay.fire_or_cqc")>.1f;
+        if(chamber&&activeControl("gameplay.reload"))chamber->reset();
+        const bool lastShot=chamber&&reloadRig&&reloadRig->id.resource==resource
+            &&chamber->observe(*reloadRig,rounds,firing,contactTime);
+        const bool dry=chamber&&chamber->pending(resource)&&rounds>=0;
+        const auto reload=manualReload.update({reloadRig,reloadRig?pouchSkin->renderedPalms[0]:Pose{},
+            contactTime,reloadRig?pouchSkin->sampleTime:0,rounds,reloadMode,pocketGrip||cycleTrigger,firing,dry});
+        if(chamber&&reload.chambered)chamber->reset();
+        controllerFrame.reload=reload.state;
+        if(reload.park)parkAmmoPouch(reload.state.pouchPosition);
+        const bool reloadOwnsHand=reload.usesHand()||cycleTrigger;
+        const auto& accessoryRig=pouchSkin;
+        const bool accessoryAvailable=controllerFrame.fieldGear&&gearBindings&&accessoryRig;
+        const auto accessoryContact=[&](DeviceHolster& contact,size_t side,std::optional<Pose> mount,Vec3 socket,bool grip){
+            const bool available=accessoryAvailable&&(gearRig||contact.holding())&&mount&&controllerFrame.hands[side].gripTracked
+                &&accessoryRig->renderedPalmTracked[side]&&!(controllerFrame.studio->inputMask&(1u<<side));
+            return contact.update(gearOwner,available?mount:std::nullopt,socket,
+                available?accessoryRig->renderedPalms[side]:Pose{},grip,now);
+        };
+        const auto handset=accessoryContact(idroidContact,0,accessoryAvailable&&fieldIdroidOpen&&!reloadOwnsHand&&!pocketHeld&&!nearCompartment[0]&&!pouchDraw[0].holding()?accessoryRig->idroidMount:std::nullopt,
+                                            {},activeControl("gameplay.support_grip"));
+        if(handset.equip)requestHandheldIdroidOpen(nativeStatus.activation);
+        const bool opticWasGripped=binocularContact.holding();
+        const auto chestOptic=accessoryContact(binocularContact,1,accessoryAvailable&&!binocularSelected&&!nearCompartment[1]&&!atFirearmMount&&!pouchDraw[1].holding()?accessoryRig->binocularMount:std::nullopt,
+            binocularPrimarySocket,activeControl("gameplay.ready_weapon"));
+        if(!opticWasGripped&&chestOptic.ownsHand)log("Field binocular acquired at its chest socket");
+        if(chestOptic.equip)log("Field binocular pull reached its native handoff");
+        controllerFrame.palmFromFieldDevice={handset.palmFromDevice,chestOptic.palmFromDevice};
+        const bool pocketAvailable=gearInput&&!reloadOwnsHand&&pouchSkin->itemPocket&&pouchSkin->renderedPalmTracked[0]
+            &&controllerFrame.hands[0].gripTracked&&!(controllerFrame.studio->inputMask&1)
+            &&!handset.ownsHand&&!readyHeld&&!binocularSelected&&!nearDevice[0]&&!nearCompartment[0]&&!pouchDraw[0].holding();
+        const auto pocketDelta=pocketAvailable?pouchSkin->renderedPalms[0].position-pouchSkin->itemPocket->position:Vec3{};
+        const auto pocketDistance=dot(pocketDelta,pocketDelta);
+        const auto pocket=pocketContact.update(gearOwner,pocketAvailable,pocketDistance<.09f*.09f,
+            pocketDistance<.16f*.16f,pocketGrip,now);
+        if(pocket.grab&&activeControl("gameplay.support_grip"))pocketHeld=true;
+        if(!controllerFrame.fieldGear||!controllerFrame.hands[0].gripTracked||!pocketGrip||idroidTap
+           ||(controlContext!=ControlContext::equipment&&controlContext!=ControlContext::gameplay))pocketHeld=false;
         const auto beginHelpStow=[&](){
             cabinHelpOwner=nativeIdroidInformationalHelpOwner();
             cabinStowUntil=cabinHelpOwner?now+3000:0;
             cabinHelpConfirmUntil=cabinHelpOwner?now+180:0;
         };
-        if(idroidTap&&!priorIdroidTap){
-            // A UI-only open/stow consumes this whole physical press. Its
-            // terminal may close before the button is released; that must not
-            // expose the remaining held press to the native START mapping.
-            handheldIdroidTapConsumed=uiOnlyIdroid||borrowedIdroid||fieldIdroidOpen;
+        if(menuPress.began&&!noticeOwnsMenu){
             std::ostringstream diagnostic;
             diagnostic<<"VR iDroid Menu tap activation="<<nativeStatus.activation
                 <<" field_open="<<fieldIdroidOpen<<" live="<<liveIdroid
@@ -1142,15 +1494,14 @@ struct Session {
             }else if(terminalOpenForStow&&uiOnlyIdroid)requestNativeIdroidClose(true);
             else if(fieldIdroidOpen)requestHandheldIdroidOpen(nativeStatus.activation);
         }
-        priorIdroidTap=idroidTap;
-        if(idroidBackRecovery.update(terminalOpenForStow,activeControl("menus.back"),!nativeInput.exclusive,now)){
+        if(idroidBackRecovery.update(terminalOpenForStow,activeControl("menus.back"),!nativeInput.exclusive&&!noticeOwnsMenu,now)){
             if(uiOnlyIdroid&&nativeIdroidInformationalHelpOwner())beginHelpStow();
             else requestNativeIdroidClose(true);
         }
         // The same captured Help owner can belong to a field UI-only handset.
         // Wait for its native acknowledgement before submitting terminal Close;
         // a one-shot request sent while paused would be consumed and discarded.
-        if((!cabinControlsReady&&!uiOnlyIdroid)||nativeInput.exclusive||now>=cabinStowUntil||!terminalOpenForStow){
+        if((!cabinControlsReady&&!uiOnlyIdroid)||nativeInput.exclusive||noticeOwnsMenu||now>=cabinStowUntil||!terminalOpenForStow){
             cabinStowUntil=cabinHelpConfirmUntil=0;cabinHelpOwner=0;
         }
         const bool cabinHelpConfirm=cabinStowUntil&&now<cabinHelpConfirmUntil&&cabinHelpOwner
@@ -1173,8 +1524,8 @@ struct Session {
         const bool rigInput=trackedControls&&(cabinControlsReady||detectedMode!=TravelMode::unknown)&&!title&&!loading&&!avatarEditor&&!scriptedDemo
             &&(nativeStatus.active||nativeStatus.pending)&&(!nativeStatus.nativeMenuOpen||idroidFree);
         const bool menuPressed=activeControl("system.idroid")||activeControl("system.pause");
-        const bool equipmentHeld=!liveIdroid&&mode!=TravelMode::vehicle&&controls.value("equipment.open")
-            >(rigControls.equipmentPhase()!=0?.25f:.5f);
+        const bool equipmentHeld=!liveIdroid&&mode!=TravelMode::vehicle&&(pocketHeld||
+            controls.value("equipment.open")>(rigControls.equipmentPhase()!=0?.25f:.5f));
         // Quest/Virtual Desktop can report the KHR simple-controller profile
         // for a frame while the Touch face buttons are still available through
         // the isolated fallback bindings. Do not let that profile blip clear
@@ -1188,8 +1539,12 @@ struct Session {
             &&(!liveIdroid||handheldTerminal)&&!manualToggle&&(!menuPressed||fieldIdroidOpen||uiOnlyIdroid)&&!commandsControls.active()
             &&!equipmentHeld&&rigControls.equipmentPhase()==0;
         const bool wasBinocularSelected=binocularSelected;
-        binocularSelected=updateBinocularSelection(binocularSelected,activeControl("gameplay.equip_binoculars"),
-            activeControl("binoculars.stow"),binocularAvailable);
+        const bool letGoOptic=bodyBinocularHeld&&(!readyHeld||!binocularAvailable);
+        binocularSelected=updateBinocularSelection(binocularSelected,activeControl("gameplay.equip_binoculars")||chestOptic.equip,
+            activeControl("binoculars.stow")||letGoOptic,binocularAvailable);
+        if(chestOptic.equip&&binocularSelected)bodyBinocularHeld=true;
+        if(!binocularSelected)bodyBinocularHeld=false;
+        controllerFrame.binocularSelected=binocularSelected;
         const bool binocularEquipped=binocularSelected&&!wasBinocularSelected;
         if((physical.buttons[1]>.5f)!=priorBButton){
             priorBButton=physical.buttons[1]>.5f;
@@ -1212,11 +1567,7 @@ struct Session {
             ||activeControl("gameplay.equip_binoculars")||activeControl("binoculars.stow");
         const bool centerChord=activeControl("system.recenter")&&!binocularInteraction;
         const bool headToggle=manualToggle;
-        // Ordinary ACC stow must reach the seated player's native Menu action
-        // as well as the terminal close lifecycle. Suppress it only while the
-        // verified Help overlay owns this tap; START there opens another menu.
-        const uint16_t menuBits=static_cast<uint16_t>((idroidTap&&!handheldIdroidTapConsumed&&!titleMenuToggle&&!fieldIdroidOpen&&!uiOnlyIdroid
-            &&!(cabinStowTap&&nativePauseMenuOpen())?XINPUT_GAMEPAD_START:0)
+        const uint16_t menuBits=static_cast<uint16_t>((menuPress.sendStart?XINPUT_GAMEPAD_START:0)
             |(cabinHelpConfirm?XINPUT_GAMEPAD_A:0)
             |(activeControl("system.pause")?XINPUT_GAMEPAD_BACK:0));
         const bool utilityCenter=centerChord;
@@ -1352,7 +1703,7 @@ struct Session {
             // The terminal retains the equipment-opening owner. A remapped
             // support/reload chord must not also unfold the wrist picker and
             // cancel right-hand weapon readiness.
-            pad.leftTrigger=liveIdroid?0:triggerValue("equipment.open");
+            pad.leftTrigger=liveIdroid?0:pocketHeld?255:triggerValue("equipment.open");
             pad.rightTrigger=(!liveIdroid||idroidFree)&&right&&controllerFrame.hands[1].aimTracked?triggerValue("gameplay.fire_or_cqc"):0;
         }
         if(rigInput&&controlContext==ControlContext::equipment){
@@ -1364,6 +1715,9 @@ struct Session {
         }
         pad.buttons|=menuBits;
         if(!nativeInput.exclusive&&rigInput){
+            if(controllerRigEnabled()&&mode==TravelMode::onFoot&&controllerFrame.playerPosture==PlayerPosture::crouched
+               &&!controllerFrame.nativeGamepad&&!nativeStatus.nativeMenuOpen&&!cabinPlay&&!cabinTransit&&!scriptedDemo)
+                move=crouchedMoveAxis(move);
             pad.leftX=static_cast<int16_t>(move[0]*32767);pad.leftY=static_cast<int16_t>(move[1]*32767);
             pad.rightX=static_cast<int16_t>(navigation[0]*32767);pad.rightY=static_cast<int16_t>(navigation[1]*32767);
         }
@@ -1501,15 +1855,20 @@ struct Session {
         else {rigControls.reset();opticsControls.reset();opticGate.reset();commandsControls.suspend();}
         requestNativeEquipmentPreview(controllerFrame.equipmentOpen&&!controllerFrame.equipmentCategory
             &&rigInput&&!nativeInput.exclusive&&!nativeStatus.nativeMenuOpen);
+        const bool glovePickup=field::pickupPressed(nativeStatus.sourcePlayerOwner,nativeStatus.activation,
+            referenceEpoch,now,locomotionAvailable&&mode==TravelMode::onFoot&&!nativeInput.exclusive
+            &&controlContext==ControlContext::gameplay&&!controllerFrame.equipmentOpen&&!controllerFrame.weaponReady
+            &&!controllerFrame.commandControls&&!liveIdroid&&controllerFrame.hands[0].gripTracked
+            &&controllerFrame.hands[0].squeeze>.25f);
         if(locomotionAvailable){
             const bool loweringAction=activeControl("gameplay.dive")||activeControl("binoculars.dive")
-                ||activeControl("gameplay.stance")||activeControl("binoculars.stance")||activeControl("gameplay.pickup_carry");
+                ||activeControl("gameplay.stance")||activeControl("binoculars.stance")||activeControl("gameplay.pickup_carry")||glovePickup;
             if(loweringAction)rigControls.requireAttackRelease();
             applyOnFootActions(pad,controllerFrame.weaponReady,{
                 activeControl("gameplay.run")||activeControl("binoculars.run"),
                 activeControl("gameplay.stance")||activeControl("binoculars.stance"),
                 activeControl("gameplay.dive")||activeControl("binoculars.dive"),
-                activeControl("gameplay.pickup_carry"),activeControl("gameplay.switch_weapon")});
+                activeControl("gameplay.pickup_carry")||glovePickup,activeControl("gameplay.switch_weapon")});
         }
         if(rigInput&&mode==TravelMode::onFoot&&!stickNavigation&&!binocularSelected)
             commandsControls.observeGameplay(pad,controllerFrame.weaponReady);
@@ -1531,7 +1890,7 @@ struct Session {
         if(rigInput&&!nativeInput.exclusive&&!stickNavigation
            &&!mountedViewOwnsRightStick(mode,rigInput,nativeInput.exclusive,stickNavigation))
             {pad.rightX=0;pad.rightY=0;}
-        const bool cabinTurning=!controllerFrame.openingNativeMenu&&(controllerFrame.openingSelector||cabinPlay||cabinTransit)&&nativeStatus.active
+        const bool cabinTurning=!switchingTitlePanel&&!controllerFrame.openingNativeMenu&&(controllerFrame.openingPropsActive||cabinPlay||cabinTransit)&&nativeStatus.active
             &&!controllerFrame.cameraWorldFrozen&&!controllerFrame.studio->freezeRequested
             &&(!nativeStatus.nativeMenuOpen||idroidFree)&&!nativeInput.exclusive&&!stickNavigation&&!center&&!headToggle&&!utilityCenter;
         // Menu navigation owns its stick. Use the effective movement binding
@@ -1562,6 +1921,8 @@ struct Session {
         const auto cinematicYaw=cinematicTurn.update(smoothAxis,static_cast<int>(turnMode),
             controls.setting("settings.snap_turn_degrees"),cinematicMoving,now,nativeStatus.activation);
         if(!nativeStatus.active&&!nativeStatus.pending&&!nativeStatus.awaitingPlayer)snapYaw=0;
+        if((loading&&!priorLoading)||(cabinPlay!=priorCabinPlay)||(titleCabin!=priorTitleCabin)||(cabinTransit&&!priorCabinTransit))snapYaw=0;
+        priorLoading=loading;priorCabinPlay=cabinPlay;priorTitleCabin=titleCabin;priorCabinTransit=cabinTransit;
         if(mounted&&!cabinTurning)snapYaw=0;
         if(turn){snapYaw=std::remainder(snapYaw+turn,6.283185307f);log("Physical snap turn degrees="+std::to_string(-turn*57.2957795f));}
         if(cabinYaw)snapYaw=std::remainder(snapYaw+cabinYaw,6.283185307f);
@@ -1572,9 +1933,20 @@ struct Session {
             controllerFrame.vehicleViewInput={float(pad.rightX)/32767.f,float(pad.rightY)/32767.f};
         // Apply LAST: the generic menu mapping otherwise overwrites the zero
         // axes and moves native focus while the user walks around the cabin.
-        pad=cabinTitleGamepad(pad,controllerFrame.openingSelector,
+        // The toggle was decoded from the previous owner's sample. Neither
+        // that stick nor a simultaneous tape pulse belongs to the new owner.
+        const bool neutralPanel=titlePanelRelease.consume(switchingTitlePanel,
+            titleCabin&&titleNativeMenu&&!nativeInput.exclusive,pad);
+        pad=switchingTitlePanel||neutralPanel?GamepadSample{}:cabinTitleGamepad(pad,controllerFrame.openingSelector,
             openingFrame.pulse==OpeningPulse::confirm&&!utilityCenter&&!headToggle,controllerFrame.openingNativeMenu);
-        if(controllerFrame.openingSelector&&!controllerFrame.openingNativeMenu&&!utilityCenter&&!headToggle){
+        const bool sendingTape=!switchingTitlePanel&&!nativeInput.exclusive&&titleRack&&!utilityCenter&&!headToggle;
+        continueHandoff.observe(nativeStatus,spatialTitle&&stereoTracked&&!switchingTitlePanel,
+            sendingTape&&openingFrame.pulse==OpeningPulse::confirm
+                &&openingFrame.selection==static_cast<int>(OpeningTapeAction::continueGame),now);
+        if(sendingTape){
+            if(openingFrame.pulse==OpeningPulse::confirm&&openingFrame.selection>=0
+               &&static_cast<size_t>(openingFrame.selection)<openingTapeLabels.size())
+                log("Opening tape sent native title confirmation: "+std::string(openingTapeLabels[openingFrame.selection]));
             if(openingFrame.pulse==OpeningPulse::up)pad.buttons=XINPUT_GAMEPAD_DPAD_UP;
             if(openingFrame.pulse==OpeningPulse::down)pad.buttons=XINPUT_GAMEPAD_DPAD_DOWN;
         }
@@ -1691,27 +2063,271 @@ struct Session {
             pad.leftX=static_cast<int16_t>(combined[0]*32767.f);
             pad.leftY=static_cast<int16_t>(combined[1]*32767.f);
         }
+        const auto& drawHand=controllerFrame.hands[1];
+        const bool fieldInput=controllerRigEnabled()&&nativeStatus.active&&priorFocused&&rigInput
+            &&stereoTracked&&mode==TravelMode::onFoot&&controlContext==ControlContext::gameplay
+            &&drawHand.gripTracked&&!nativeInput.exclusive&&!liveIdroid&&!binocularSelected
+            &&!controllerFrame.commandControls&&!controllerFrame.equipmentOpen&&!editorInputOwned
+            &&!cabinPlay&&!cabinTransit&&!rocketFlightOwned&&!center&&!headToggle&&!utilityCenter
+            &&!loading&&!scriptedDemo&&!nativeStatus.nativeMenuOpen&&!controllerFrame.cameraWorldFrozen
+            &&!controllerFrame.studio->freezeRequested&&!(controllerFrame.studio->inputMask&2);
+        const bool fieldHand=fieldInput&&!nativeStatus.suspended;
+        const bool fieldPoseGap=fieldInput&&shortRigPoseGap(nativeStatus)&&gearBindings&&drawHand.aimTracked
+            &&nativeStatus.sourcePlayerOwner!=0&&!firing;
+
+        const bool bodyFrame=gearRig&&pouchSkin->renderedPalmTracked[1];
+        const bool gestureFrame=controllerFrame.fieldGear&&accessoryRig&&accessoryRig->drawReference&&accessoryRig->renderedPalmTracked[1];
+        const auto localHand=gestureFrame
+            ?relativePose(*accessoryRig->drawReference,accessoryRig->renderedPalms[1]).position
+            :compose(inverse(recenteredScreen(head,0)),drawHand.grip).position;
+        const bool readyGrip=activeControl("gameplay.ready_weapon");
+        const auto& leftHand=controllerFrame.hands[0];
+        const bool kitAvailable=fieldHand&&fieldContext&&gearBindings&&leftHand.gripTracked
+            &&!readyGrip&&!controllerFrame.weaponReady&&!controllerFrame.supportGrip&&!reloadOwnsHand
+            &&!handThrow.active()&&!pocketHeld&&!pouchDraw[0].holding()&&!pouchDraw[1].holding()
+            &&!handset.ownsHand&&!chestOptic.ownsHand&&!controllerFrame.studio->inputMask
+            &&!cabinStudio.ownsHand(0)&&!cabinStudio.ownsHand(1)&&!menuOverlay&&!nativeReserved
+            &&!firing&&leftHand.squeeze<.15f&&leftHand.trigger<.1f
+            &&drawHand.squeeze<.15f&&drawHand.trigger<.1f&&controllerFrame.hudMode!=HudMode::off;
+        KitInteraction kit{};
+        const KitSettings switches{bodyDraw.enabled(),static_cast<int>(reloadMode),
+            controls.setting("settings.hand_throw")!=0,pickerBound};
+        if(!kitAvailable){
+            if(fieldPoseGap&&leftHand.gripTracked&&!readyGrip&&!controllerFrame.supportGrip
+               &&!menuOverlay&&!nativeReserved&&controllerFrame.hudMode!=HudMode::off)
+                wristKit.interruptTouch();
+            else wristKit.close();
+        }
+        else if(contactFrame&&contactFrame->wristPanelTracked&&!contactFrame->menuOpen
+              &&contactFrame->controllers.hands[1].indexTipTracked&&contactFrame->renderedPalmTracked[0]
+              &&contactFrame->playerOwner==gearOwner&&contactFrame->activation==gearActivation
+              &&contactFrame->controllers.referenceEpoch==referenceEpoch
+              &&contactFrame->controllers.presentationEpoch==presentationEpoch
+              &&packetTime>=contactFrame->sampleTime&&packetTime-contactFrame->sampleTime<=100){
+            const auto& source=*contactFrame;
+            const auto wrist=trackingPoseFromNative(source.nativePose,source.headPose,source.wristPanel);
+            kit=wristKit.update({true,gearOwner,referenceEpoch,source.sampleTime,wrist,source.headPose,
+                {source.views[0].pose,source.views[1].pose},source.controllers.hands[1].indexTip,
+                switches,liveControls.pending()});
+            if(kit.change!=KitKey::none){
+                if(saveWristKit(kit.change,kit.value))kit.frame.pending=true;
+                else{wristKit.saveFailed(source.sampleTime);kit.frame.saveFailed=true;}
+            }
+        }else if(!contactFrame&&drawHand.aimTracked){
+            kit=wristKit.betweenSamples(packetTime,switches,liveControls.pending());
+        }else wristKit.interruptTouch();
+        controllerFrame.wristKit=kit.frame;
+        controllerFrame.kitPointing=kit.pointing;
+        if(kit.frame.page==KitPage::settings||kit.frame.focus==KitKey::open){
+            controllerFrame.allowMotionMelee=false;controllerFrame.allowAnimalTouch=false;
+            rigControls.requireAttackRelease();
+            pad.rightTrigger=0;
+        }
+        const auto& receiverSkin=accessoryRig;
+        const bool exactContact=accessoryAvailable&&(gearRig||receiverGrip)&&fieldHand&&!chestOptic.ownsHand
+            &&!nearDevice[1]&&!nearCompartment[1]
+            &&receiverSkin&&receiverSkin->renderedPalmTracked[1];
+        const bool usePouch=controls.setting("settings.hand_throw")!=0;
+        ThrowPocket heldSupport{},selectedSupport{};
+        if(loadout&&loadout->currentSupport>=0&&loadout->currentSupport<8)
+            selectedSupport={loadout->pockets[loadout->currentSupport],loadout->currentSupport};
+        PouchResult pouch;
+        std::array<bool,2> pouchOwnsGrip{};
+        bool leftPouchPulse{};
+        for(size_t side=0;side<2;++side){
+            const bool prior=pouchDraw[side].holding();
+            const bool allowed=controllerFrame.fieldGear&&gearBindings&&pouchSkin&&(gearRig||prior)
+                &&!nearDevice[side]&&rigInput&&!binocularSelected
+                &&controllerFrame.hands[side].gripTracked&&pouchSkin->renderedPalmTracked[side]
+                &&!(controllerFrame.studio->inputMask&(1u<<side))&&!pouchDraw[1-side].holding()
+                &&(side?(!atFirearmMount&&!receiverGrip&&!handThrow.active()&&!chestOptic.ownsHand):(!reloadOwnsHand&&!handset.ownsHand&&!pocketHeld));
+            auto part=pouchDraw[side].update(pouchSkin?pouchSkin->pouchContents:PouchContents{},
+                allowed?pouchSkin->renderedPalms[side]:Pose{},allowed,side?readyGrip:pocketGrip,packetTime,
+                side?0:8,side?8:16);
+            if(prior&&!part.held&&!allowed)
+                log("Field pouch interrupted side="+std::to_string(side)+" field="+std::to_string(controllerFrame.fieldGear)
+                    +" bindings="+std::to_string(gearBindings)+" skin="+std::to_string(bool(pouchSkin))
+                    +" studio="+std::to_string(controllerFrame.studio->inputMask));
+            if(part.held){
+                part.held->hand=side;
+                controllerFrame.pouchGrip=part.held;
+                if(side)heldSupport={part.held->equipment,static_cast<int>(part.held->index)};
+            }
+            if(!side)leftPouchPulse=part.pulse;
+            pouch.pulse|=side&&part.pulse;
+            pouchOwnsGrip[side]=part.ownsGrip;
+            if(part.equip&&loadout){
+                const auto i=*part.equip;
+                if(loadout->pockets[i]==pouchSkin->pouchContents[i].equipment){
+                    if(side)heldSupport={loadout->pockets[i],static_cast<int>(i)};
+                    requestBodyDraw({side?DrawSlot::support:DrawSlot::item,gearOwner,gearActivation,packetTime,
+                        loadout->pockets[i],static_cast<int>(i%8)});
+                }
+            }
+        }
+        const bool receiverReady=exactContact&&(receiverSkin->controllers.weaponReady||(receiverSkin->weaponRig.mode&0x04000000u));
+        if(receiverPull&&receiverPull->trackingAtContact&&exactContact){
+            const auto delta=receiverSkin->controllers.hands[1].grip.position-*receiverPull->trackingAtContact;
+            receiverPull->trackingTravel=std::min(.125f,std::sqrt(dot(delta,delta)));
+        }
+        const auto receiver=receiverContact.update(exactContact&&!pouchOwnsGrip[1]?receiverSkin->mountedReceivers:std::array<MountedReceiver,6>{},
+            exactContact?receiverSkin->renderedPalms[1].position:Vec3{},readyGrip,
+            exactContact&&receiverSkin->weaponRig.resourceAccepted?(receiverSkin->weaponRig.resourceHandle>>5)&0x7ffu:0,now,receiverReady,
+            receiverPull?receiverPull->trackingTravel:0.f);
+        if(!readyGrip||!fieldHand){
+            if(receiverGrip)cancelBodyDraw(true);
+            receiverGrip=false;receiverPull.reset();
+        }
+        if(receiver.acquired){
+            receiverGrip=true;
+            receiverPull=ReceiverPull{*receiver.acquired,receiverSkin->renderedPalms[1],packetTime,
+                nativeTrackedPose(receiverSkin->nativePose,receiverSkin->headPose,receiverSkin->controllers.hands[1].grip),
+                receiverSkin->controllers.hands[1].grip.position,0.f};
+        }
+        if(receiver.equip)
+            requestBodyDraw({receiver.equip->slot,gearOwner,gearActivation,packetTime,receiver.equip->equipment});
+        if(receiverPull&&(!receiver.waiting||(!receiverPull->mount.holstered&&packetTime-receiverPull->time>300)))
+            receiverPull.reset();
+        controllerFrame.receiverPull=receiverPull;
+        const auto draw=bodyDraw.update(fieldHand&&!receiverGrip&&gestureFrame
+            &&!chestOptic.ownsHand&&!pouchOwnsGrip[1],readyGrip,localHand,nativeStatus.sourcePlayerOwner,referenceEpoch,drawHand.grip.position);
+        bool drawPulse=receiver.pulse||chestOptic.pulse||pouch.pulse||kit.pulse;
+        if(drawFieldActive&&!fieldHand)cancelBodyDraw(true);
+        drawFieldActive=fieldHand;
+        if(draw.teach){
+            std::string error;
+            drawPulse=bodyDraw.savePosition(*draw.teach,localHand,controlsPath,error);
+            if(!drawPulse)log("Draw position calibration: "+error);
+        }
+        if(draw.draw&&!(usePouch&&*draw.draw==DrawSlot::support&&handThrow.active())){
+            requestBodyDraw({*draw.draw,nativeStatus.sourcePlayerOwner,nativeStatus.activation,packetTime});
+        }
+        if(reloadOwnsHand||handset.ownsHand||pocketHeld||pouchOwnsGrip[0]||pouchDraw[0].holding())controllerFrame.supportGrip=false;
+        const bool otherDraw=draw.ownsGrip||pouchOwnsGrip[1]||chestOptic.ownsHand;
+        if(otherDraw||(receiverGrip&&receiver.waiting)){
+            // The native slot can be selected while its gun is still
+            // lowered. Preserve the player's Ready grip for that exact
+            // gun, without injecting a new press or passing through Fire.
+            if(otherDraw||!receiver.allowReady){pad.leftTrigger=0;controllerFrame.weaponReady=false;}
+            pad.rightTrigger=0;
+            controllerFrame.allowMotionMelee=false;
+            rigControls.requireAttackRelease();
+        }
+        bool handThrowOwnsInput=false;
+        if(usePouch&&!draw.teach&&!receiverGrip&&!chestOptic.ownsHand&&(!pouchOwnsGrip[1]||heldSupport.throwable())){
+            const HeadCameraSample* throwRig=handUseRig?&*handUseRig:nullptr;
+            if(heldSupport.throwable()&&gearRig)throwRig=&*pouchSkin;
+            // A skin update can publish the player while omitting the weapon or palm.
+            // Bridge only that gap; a positively identified replacement always wins.
+            if(!fieldHand||!handThrow.active())throwableContact.reset();
+            if(fieldHand&&throwRig&&throwRig->weaponRig.resourceAccepted){
+                if((throwRig->weaponRig.flags&0x1c0)!=0x80)throwableContact.reset();
+                else if(throwRig->renderedPalmTracked[1]&&throwRig->controllers.hands[1].gripTracked)
+                    throwableContact=*throwRig;
+            }
+            if(handThrow.active()&&throwableContact
+               &&(!throwRig||!throwRig->weaponRig.resourceAccepted||!throwRig->renderedPalmTracked[1])
+               &&throwableContact->playerOwner==nativeStatus.sourcePlayerOwner&&!throwableContact->menuOpen
+               &&throwableContact->controllers.presentationEpoch==controllerFrame.presentationEpoch
+               &&idroidHandUseSourceFresh(throwableContact->playerOwner,throwableContact->activation,
+                  throwableContact->controllers.referenceEpoch,throwableContact->sampleTime,nativeStatus.activation,referenceEpoch,now))
+                throwRig=&*throwableContact;
+            const auto& hand=controllerFrame.hands[1];
+            const auto reach=localHand-Vec3{.23f,-.53f,.03f};
+            const bool atPouch=bodyDraw.enabled()?(bodyFrame&&bodyDraw.atSupport(localHand)):dot(reach,reach)<.19f*.19f;
+            const bool contact=throwRig&&throwRig->playerOwner==nativeStatus.sourcePlayerOwner
+                &&throwRig->activation==nativeStatus.activation&&throwRig->controllers.referenceEpoch==referenceEpoch
+                &&throwRig->renderedPalmTracked[1]&&throwRig->controllers.hands[1].gripTracked;
+            uint64_t item{};
+            if(contact&&throwRig->weaponRig.resourceAccepted&&(throwRig->weaponRig.flags&0x1c0)==0x80)
+                item=throwRig->weaponRig.supportIdentity;
+            const auto consumed=consumedHandThrow();
+            const auto gesture=handThrow.update({fieldHand&&hand.aimTracked&&nativeStatus.sourcePlayerOwner!=0
+                &&(!heldSupport.equipment||(gearRig&&contact)),readyGrip,atPouch&&!pouchOwnsGrip[1],
+                nativeStatus.sourcePlayerOwner,referenceEpoch,item,packetTime,hand.grip.position,
+                contact&&item&&throwRig->controllers.throwableReleaseItem==item?
+                    throwRig->controllers.throwableReleaseId:0,consumed,throwVelocity,heldSupport,selectedSupport,
+                    fieldPoseGap});
+            drawPulse|=gesture.pulse;
+            if(gesture.releaseVelocity&&!handRelease&&contact){
+                const auto basis=nativeTrackedPose(throwRig->nativePose,throwRig->headPose,Pose{}).orientation;
+                const auto delta=hand.grip.position-throwRig->controllers.hands[1].grip.position;
+                handRelease=PointThrow{throwRig->renderedPalms[1].position+rotate(basis,delta),
+                    rotate(basis,*gesture.releaseVelocity)};
+                log("Hand throw captured swing for native Support "+std::to_string(heldSupport.equipment?
+                    heldSupport.equipment:unsigned((item>>37)&0x7ffu)));
+            }else if(!gesture.releaseVelocity){
+                if(handRelease)log("Hand throw ended support="+std::to_string((item>>37)&0x7ffu)
+                    +" selected="+std::to_string(selectedSupport.equipment)+" hand="+std::to_string(fieldHand)
+                    +" contact="+std::to_string(contact)+" consumed="+std::to_string(consumed));
+                handRelease.reset();
+            }
+            if(gesture.fire&&gesture.pulse&&handRelease)
+                log("Hand throw trigger support="+std::to_string((item>>37)&0x7ffu)
+                    +" release="+std::to_string(gesture.releaseId));
+            if(gesture.ownsHand){
+                handThrowOwnsInput=true;
+                if(gesture.selectSupport)pad.buttons|=XINPUT_GAMEPAD_DPAD_RIGHT;
+                if(firing||physical.buttons[10]>.1f)mustReleaseFire=true;
+                pad.leftTrigger=gesture.ready?255:0;pad.rightTrigger=gesture.fire&&handRelease?255:0;
+                controllerFrame.weaponReady=gesture.ready;controllerFrame.allowMotionMelee=false;
+                if(gesture.ready&&handRelease){
+                    controllerFrame.throwableRelease=handRelease;
+                    controllerFrame.throwableReleaseItem=item;
+                    controllerFrame.throwableReleaseId=gesture.releaseId;
+                }
+            }
+        }else {handThrow={};handRelease.reset();throwableContact.reset();}
+        if(!activeControl("gameplay.fire_or_cqc")&&physical.buttons[10]<.1f)mustReleaseFire=false;
+        const bool readyForManual=fieldHand&&!handThrowOwnsInput&&controllerFrame.manualReload&&controllerFrame.weaponReady&&pad.leftTrigger>127;
+        bool submittedMagazine=false;
+        if(readyForManual){
+            if(reload.blockFire||dry){
+                if(pad.rightTrigger||physical.buttons[10]>.1f)mustReleaseFire=true;
+                pad.rightTrigger=0;
+                controllerFrame.allowMotionMelee=false;
+            }
+            if(reload.submit&&!mustReleaseFire&&!pad.rightTrigger){
+                submittedMagazine=true;
+                pad.buttons|=XINPUT_GAMEPAD_B;
+            }
+        }
+        const bool keepMagazine=readyForManual&&reloadRig&&controllerFrame.hands[1].gripTracked
+            &&contactTime-pouchSkin->sampleTime<=150&&!pad.rightTrigger
+            &&pouchSkin->weaponRig.resourceHandle==reloadRig->id.resource;
+        controllerFrame.submittedMagazine=reloadHandoff.update(keepMagazine?reloadRig:nullptr,
+            submittedMagazine,keepMagazine&&(pouchSkin->weaponRig.mode&0x04000000u),contactTime,lastShot);
+        if(mustReleaseFire&&!handThrowOwnsInput&&controlContext==ControlContext::gameplay)pad.rightTrigger=0;
         lastMappedWeaponReady=controllerFrame.weaponReady&&pad.leftTrigger>127;
+        const bool trackedGzInput=stereoTracked&&!manualScreenSelected&&!editorInputOwned
+            &&!nativeGamepadActive()&&!nativeInput.exclusive&&!binocularSelected;
+        gzWeaponHandoff.observe(gzInput,nativeStatus,trackedGzInput&&rigInput,lastMappedWeaponReady,packetTime);
         controllerFrame.contextInteract=rigInput&&!nativeInput.exclusive&&(pad.buttons&XINPUT_GAMEPAD_Y)
             &&(activeControl("gameplay.interact")||activeControl("vehicle.interact"));
-        gamepadMailbox().publish(pad,true,packetTime,controls.hasPhysicalIntent(physical));
+        if(!nativeInput.exclusive)idroidMenuPress.observeCabinStart((pad.buttons&XINPUT_GAMEPAD_START)!=0);
+        gamepadMailbox().publish(pad,true,packetTime,handThrowOwnsInput||controls.hasPhysicalIntent(physical));
         publishControlInputAudit({controlContext,editorInputOwned?editorPhysical:physical,packetTime,pad.buttons,rigInput,static_cast<int>(mode),
             {pad.leftX,pad.leftY,pad.rightX,pad.rightY},{pad.leftTrigger,pad.rightTrigger}});
+        publishNativeFootStopOwner(rigInput&&mode==TravelMode::onFoot&&controlContext==ControlContext::gameplay
+            &&nativeStatus.active&&!nativeStatus.suspended?nativeStatus.sourcePlayerOwner:0);
         const auto hapticNow=steadyMilliseconds();
         const auto wheel=wheelMailbox().read(hapticNow);
         const uint8_t holding=rigInput&&controllerFrame.vehicleControls&&wheel.gripped
             ?static_cast<uint8_t>(wheel.hands&((controllerFrame.wheelGrip?1:0)|(controllerFrame.rightWheelGrip?2:0))):0;
         const uint8_t tookWheel=holding&~wheelHeld;wheelHeld=holding;
         const auto tapeContact=openingFrame.bench.hapticMask|(controllerFrame.studio?controllerFrame.studio->hapticMask:0);
+        const auto propTouch=openingFrame.bench.touchMask|(controllerFrame.studio?controllerFrame.studio->touchMask:0);
         const auto cabinWeaponContact=takeCabinWeaponHaptics();
         const auto cabinHaptic=rigInput&&controllerFrame.cabinPlay?cabinWeaponContact:0;
-        if(tookWheel||binocularEquipped||nativeInput.changed||tapeContact||cabinHaptic||hapticNow-hapticAt>=50){
+        const bool leftGearPulse=handset.pulse||pocket.pulse||leftPouchPulse||reload.pulse||lastShot;
+        if(drawPulse||leftGearPulse||tookWheel||binocularEquipped||nativeInput.changed||tapeContact||propTouch||cabinHaptic||pull.hapticMask||hapticNow-hapticAt>=50){
             hapticAt=hapticNow;
             const auto rumble=rumbleMailbox().read(hapticNow);
             for(size_t side=0;side<2;++side){
                 const float native=side?rumble.high:rumble.low;
                 const float contact=nativeInput.changed?.4f:side&&binocularEquipped?.3f:(tookWheel&(1u<<side))?.25f:0.f;
-                const float amplitude=std::clamp(std::max({native,contact,((tapeContact|cabinHaptic)&(1u<<side))?.3f:0.f}),0.f,.75f);
+                const float amplitude=std::clamp(std::max({native,contact,((tapeContact|cabinHaptic)&(1u<<side))?.3f:0.f,
+                    ((pull.hapticMask|propTouch)&(1u<<side))?.15f:0.f,side&&drawPulse?.6f:0.f,!side&&leftGearPulse?.35f:0.f}),0.f,.75f);
                 XrHapticActionInfo info{XR_TYPE_HAPTIC_ACTION_INFO};info.action=vibration;info.subactionPath=hands[side];
                 if(amplitude>0&&controllerFrame.hands[side].gripTracked){
                     XrHapticVibration pulse{XR_TYPE_HAPTIC_VIBRATION};pulse.amplitude=amplitude;
@@ -1722,7 +2338,7 @@ struct Session {
         }
         auto& weaponHand=controllerFrame.hands[1];
         const auto steadyGrip=weaponSmoothing.update(head,weaponHand.grip,
-            weaponHand.gripTracked&&controllerFrame.weaponReady&&!binocularSelected&&!nativeStatus.nativeMenuOpen
+            weaponHand.gripTracked&&controllerFrame.weaponReady&&!handThrowOwnsInput&&!binocularSelected&&!nativeStatus.nativeMenuOpen
                 &&!stationaryWeaponAction(controllerFrame.nativeActionId),
             controls.setting("settings.weapon_smoothing_ms"),now,referenceEpoch);
         if(weaponHand.aimTracked)weaponHand.aim=compose(compose(steadyGrip,inverse(weaponHand.grip)),weaponHand.aim);
@@ -1733,6 +2349,8 @@ struct Session {
         controllerTrackingFaultProbe().configure(false);
         log("OpenXR releasing session resources");
         gamepadMailbox().publish({},false,steadyMilliseconds());
+        clearBodyTrackingOverride();
+        bodyTracker.reset();
         for(auto s:aimSpaces)if(s)xrDestroySpace(s);
         for(auto s:gripSpaces)if(s)xrDestroySpace(s);
         if(view)xrDestroySpace(view);
@@ -1816,7 +2434,7 @@ struct Screen {
         waited=true;
         return true;
     }
-    void publishPrepared(ID3D11Texture2D* source,FrameId id,uint32_t sourceSlice=0){
+    void copyPrepared(ID3D11Texture2D* source,FrameId id,uint32_t sourceSlice){
         if(ready&&copied==id)return;
         if(!pending||!waited)throw std::logic_error("XR image publication requires a waited acquisition");
         if(!blurred&&sourceWidth==width&&sourceHeight==height)
@@ -1825,16 +2443,29 @@ struct Screen {
         // Optional private proof of the runtime-owned image while this app
         // still owns its acquired slot. This is separate from the source take.
         if(sourceSlice==1)uploadProof.frame(session.device.Get(),session.context.Get(),images.at(pendingIndex).texture,0,nullptr,id);
-        session.context->Flush();
-        checkHr(session.device->GetDeviceRemovedReason(),"XR device health");
+    }
+    void releasePrepared(FrameId id){
+        if(ready&&copied==id)return;
         XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         xrCheck(xrReleaseSwapchainImage(handle,&release),"Release XR image");
         pending=waited=false;ready=true;copied=id;
     }
     void upload(ID3D11Texture2D* source,FrameId id,uint32_t sourceSlice=0){
-        if(prepare(source,id,sourceSlice))publishPrepared(source,id,sourceSlice);
+        if(!prepare(source,id,sourceSlice)||(ready&&copied==id))return;
+        copyPrepared(source,id,sourceSlice);
+        session.context->Flush();
+        checkHr(session.device->GetDeviceRemovedReason(),"XR device health");
+        releasePrepared(id);
     }
 };
+void publishStereoScreens(const std::array<Screen*,2>& screens,ID3D11Texture2D* source,FrameId id){
+    if(screens[0]->ready&&screens[1]->ready&&screens[0]->copied==id&&screens[1]->copied==id)return;
+    for(unsigned eye=0;eye<2;++eye)screens[eye]->copyPrepared(source,id,eye);
+    auto& session=screens[0]->session;
+    session.context->Flush();
+    checkHr(session.device->GetDeviceRemovedReason(),"XR stereo device health");
+    for(auto* screen:screens)screen->releasePrepared(id);
+}
 struct EndFrameGuard {
     XrSession session;
     XrTime time;
@@ -1923,6 +2554,7 @@ RuntimeStats runTheatre(TextureMailbox& source,const TheatreConfig& config,const
     XrSubmissionTiming submissionTiming;
     uint64_t windowFrames{},windowNoRender{},windowNoTracking{},windowNoLayers{},windowSlowSubmit{};
     uint64_t windowLongRetention{},windowMaxImageAge{},windowCameraTransitions{};
+    uint64_t windowDelayedPairs{},windowPendingMenu{},delayedSource{};
     uint64_t lastEmptyLog{};
     bool priorNoLayers{};
     bool priorEmptyStereo{},layoutLogged{};
@@ -1956,8 +2588,12 @@ RuntimeStats runTheatre(TextureMailbox& source,const TheatreConfig& config,const
         // Keep paired empty frames until STOPPING; do not publish more native input during exit.
         if(closing){reportConsumerDisplayPeriod(0);continue;}
         reportConsumerDisplayPeriod(frame.predictedDisplayPeriod);
-        if(session.pendingLocalChange&&frame.predictedDisplayTime>=session.pendingLocalChange){
-            session.pendingLocalChange=0;session.recenterRequested=true;anchored=false;
+        while(!session.localChanges.empty()&&frame.predictedDisplayTime>=session.localChanges.front().changeTime){
+            const auto change=session.localChanges.front();session.localChanges.pop_front();
+            if(change.poseValid&&valid(fromXr(change.poseInPreviousSpace)))
+                session.referenceFromLocal=compose(session.referenceFromLocal,fromXr(change.poseInPreviousSpace));
+            else {session.referenceFromLocal={};++session.referenceChain;}
+            session.recenterRequested=true;anchored=false;
             ++session.referenceEpoch;
         }
         XrSpaceLocation head{XR_TYPE_SPACE_LOCATION};
@@ -1976,9 +2612,11 @@ RuntimeStats runTheatre(TextureMailbox& source,const TheatreConfig& config,const
         std::array<EyeView,2> trackedViews{};
         for(size_t n=0;n<2;++n)trackedViews[n]={fromXr(views[n].pose),{views[n].fov.angleLeft,views[n].fov.angleRight,views[n].fov.angleUp,views[n].fov.angleDown}};
         auto trackedHead=fromXr(head.pose);
+        const bool wasTitle=session.priorTitleMenu;
         session.syncInput(frame.predictedDisplayTime,trackedHead,trackedViews,tracking&&stereoTracked);
+        const bool leavingTrackedTitle=wasTitle&&!session.priorTitleMenu&&tracking&&stereoTracked&&!session.manualScreenSelected;
         session.controllerFrame.physicalFloorTracked=false;
-        if(session.floor&&tracking&&!session.controllerFrame.seatedMode&&nativeTravelMode()==TravelMode::onFoot){
+        if(session.floor&&tracking&&!session.controllerFrame.seatedMode&&nativeTravelMode(session.controllerFrame.nativeActionId)==TravelMode::onFoot){
             XrSpaceLocation floor{XR_TYPE_SPACE_LOCATION};
             if(XR_SUCCEEDED(xrLocateSpace(session.floor,session.local,frame.predictedDisplayTime,&floor))
                &&(floor.locationFlags&validPoseBits)==validPoseBits&&valid(fromXr(floor.pose))
@@ -1990,6 +2628,8 @@ RuntimeStats runTheatre(TextureMailbox& source,const TheatreConfig& config,const
         if(!stats.haveViews&&tracking&&stereoTracked){
             stats.firstHead=trackedHead;stats.firstViews=trackedViews;stats.haveViews=true;
         }
+        session.controllerFrame.referenceChain=session.referenceChain;
+        session.controllerFrame.referenceFromLocal=session.referenceFromLocal;
         headCamera().trackStereo(trackedHead,trackedViews,tracking&&stereoTracked,steadyMilliseconds(),session.controllerFrame);
         const auto stageTrackingDone=XrStageDiagnostics::Clock::now();
         const auto trackingDone=steadyMilliseconds();
@@ -1999,7 +2639,7 @@ RuntimeStats runTheatre(TextureMailbox& source,const TheatreConfig& config,const
         if(!tracking)++stats.trackingInvalidFrames;
         auto channel=source.latest();
         if(channel&&!sameLuid(channel->adapterLuid,session.luid))throw std::runtime_error("Game and headset use different GPUs; shared capture is unavailable");
-        const bool fresh=consumer.consume(channel);
+        const bool fresh=consumer.consume(channel,steadyMilliseconds());
         const auto stageConsumeDone=XrStageDiagnostics::Clock::now();
         const auto consumeDone=steadyMilliseconds();
         if(fresh)++stats.sourceFrames;
@@ -2064,15 +2704,36 @@ RuntimeStats runTheatre(TextureMailbox& source,const TheatreConfig& config,const
             }
             else if(mayAcceptNewStereoPair(cameraStatus)){
                 const auto metadata=consumer.eyes();
-                if(readyEyePair(metadata,cameraStatus.activation,steadyMilliseconds())){
+                const bool trackedPlayer=tracking&&stereoTracked&&session.focused&&!session.manualScreenSelected;
+                auto delivery=session.gzInput.enabled
+                    ?gzDeliveryOwner(session.gzInput,cameraStatus,session.controllerFrame,trackedPlayer)
+                    :trackedDeliveryOwner(cameraStatus,session.controllerFrame,trackedPlayer,false);
+                if(acceptedStereo.canAccept(metadata,consumer.frame().epoch,cameraStatus.activation,
+                    steadyMilliseconds(),session.referenceEpoch,delivery)){
                     // Acquire/wait BOTH eyes before releasing either new image.
                     // Backpressure retains the preceding complete pair instead
                     // of advancing one swapchain and invalidating that pair.
                     const bool leftReady=leftEye.prepare(consumer.texture(),consumer.frame(),0);
                     const bool rightReady=rightEye.prepare(consumer.texture(),consumer.frame(),1);
-                    if(leftReady&&rightReady&&acceptedStereo.accept(metadata,consumer.frame().epoch,cameraStatus.activation,steadyMilliseconds(),session.referenceEpoch)){
-                        acceptOpticNativeLightingFrame(metadata);
-                        for(size_t n=0;n<2;++n)eyeScreens[n]->publishPrepared(consumer.texture(),consumer.frame(),static_cast<uint32_t>(n));
+                    if(leftReady&&rightReady&&metadata[0].delivery.complete()){
+                        // Native updates can run during swapchain acquisition.
+                        const auto current=headCamera().status();
+                        const bool sameScene=trackedPlayer&&current.activation==cameraStatus.activation;
+                        if(session.gzInput.enabled)
+                            delivery=gzDeliveryOwner(gzInputState(),current,session.controllerFrame,sameScene);
+                        else{
+                            const auto menu=nativeMenuOpen();
+                            delivery=trackedDeliveryOwner(current,session.controllerFrame,sameScene&&nativeCabinPlay()
+                                &&menu&&*menu==current.nativeMenuOpen&&!nativePauseMenuOpen()
+                                &&current.nativeIdroidOpen==nativeIdroidOpen(),false);
+                        }
+                    }
+                    const auto acceptedAt=steadyMilliseconds();
+                    if(leftReady&&rightReady&&acceptedStereo.accept(metadata,consumer.frame().epoch,cameraStatus.activation,
+                            acceptedAt,session.referenceEpoch,delivery)){
+                        delayedSource=acceptedAt-metadata[0].sampleTime>freshEyeAgeMs?metadata[0].sourceSequence:0;
+                        if(!delayedSource)acceptOpticNativeLightingFrame(metadata);
+                        publishStereoScreens(eyeScreens,consumer.texture(),consumer.frame());
                         liveImage=consumer.frame();
                         // The loading panel moved nearer while the frozen scene
                         // was retained. Restore its normal distance before
@@ -2085,11 +2746,13 @@ RuntimeStats runTheatre(TextureMailbox& source,const TheatreConfig& config,const
                             // These swapchains are independent of live eyes:
                             // retail fades must never overwrite the retained bed.
                             const auto cacheAt=steadyMilliseconds();
-                            if(!haveSurround||cacheAt-surroundCachedAt>=100){
+                            // A late player image must not add two blur passes
+                            // to an already backlogged GPU on every delivery.
+                            if(!haveSurround||cacheAt-surroundCachedAt>=(delayedSource?500u:100u)){
                                 const bool frozenLeftReady=frozenLeft.prepare(consumer.texture(),consumer.frame(),0);
                                 const bool frozenRightReady=frozenRight.prepare(consumer.texture(),consumer.frame(),1);
                                 if(frozenLeftReady&&frozenRightReady){
-                                    for(size_t n=0;n<2;++n)frozenScreens[n]->publishPrepared(consumer.texture(),consumer.frame(),static_cast<uint32_t>(n));
+                                    publishStereoScreens(frozenScreens,consumer.texture(),consumer.frame());
                                     surroundFrames=metadata;surroundImage=consumer.frame();haveSurround=true;
                                     surroundReferenceEpoch=session.referenceEpoch;surroundCachedAt=cacheAt;
                                 }
@@ -2131,9 +2794,17 @@ RuntimeStats runTheatre(TextureMailbox& source,const TheatreConfig& config,const
         std::array<XrCompositionLayerProjectionView,2> projectionViews{{{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}}};
         XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};projection.space=session.local;
         projection.viewCount=2;projection.views=projectionViews.data();
+        // Select one complete pair before computing crops. A live fallback
+        // must never use the swapchains or poses of an unavailable surround.
+        const bool useFrozen=tracking&&surroundTransition&&haveSurround&&frozenLeft.ready&&frozenRight.ready
+            &&frozenLeft.copied==surroundImage&&frozenRight.copied==surroundImage;
+        const bool liveReady=liveImage.sequence&&leftEye.ready&&rightEye.ready
+            &&leftEye.copied==liveImage&&rightEye.copied==liveImage;
+        const auto& selectedEyes=useFrozen?surroundFrames:eyeFrames;
+        const auto& selectedScreens=useFrozen?frozenScreens:eyeScreens;
         bool regionsValid=true;
-        for(size_t n=0;n<2;++n){auto& v=projectionViews[n];const auto& sourceEye=surroundTransition?surroundFrames[n]:eyeFrames[n];
-            const auto* sourceScreen=surroundTransition?frozenScreens[n]:eyeScreens[n];
+        for(size_t n=0;n<2;++n){auto& v=projectionViews[n];const auto& sourceEye=selectedEyes[n];
+            const auto* sourceScreen=selectedScreens[n];
             // The centered source covers the full native sky. Select this
             // eye's requested angular region without stretching or changing
             // its rays. Optical zoom is already inside the world-space lens.
@@ -2155,14 +2826,10 @@ RuntimeStats runTheatre(TextureMailbox& source,const TheatreConfig& config,const
             reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection),
             reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad)};
         if(frame.shouldRender){
-            const bool frozenReady=haveSurround&&frozenLeft.ready&&frozenRight.ready
-                &&frozenLeft.copied==surroundImage&&frozenRight.copied==surroundImage;
-            const bool liveTransitionReady=liveImage.sequence&&leftEye.ready&&rightEye.ready
-                &&leftEye.copied==liveImage&&rightEye.copied==liveImage;
-            if(tracking&&regionsValid&&((surroundTransition&&frozenReady)||(cameraTransition&&!surroundTransition&&liveTransitionReady))){
+            if(regionsValid&&(useFrozen||(cameraTransition&&!surroundTransition&&liveReady))){
                 // A cinematic cut carries only the already uploaded stereo
                 // image and its original poses. It never adds a native quad.
-                end.layerCount=surroundTransition&&surroundWithScreen&&screen.ready?2u:1u;end.layers=transitionLayers.data();
+                end.layerCount=useFrozen&&surroundWithScreen&&screen.ready?2u:1u;end.layers=transitionLayers.data();
                 ++projectionFrames;++retainedStereoFrames;
                 if(cameraTransition&&!surroundTransition)++windowCameraTransitions;
             }else if(cameraStatus.active){
@@ -2173,16 +2840,24 @@ RuntimeStats runTheatre(TextureMailbox& source,const TheatreConfig& config,const
                 // invalid current poses never replace its valid source poses.
                 // New source admission still requires freshness above, and a
                 // reference-space change invalidates the retained coordinates.
-                const bool freshEyes=readyEyePair(eyeFrames,cameraStatus.activation,steadyMilliseconds());
-                if(mayReprojectAcceptedStereo(cameraStatus)&&regionsValid&&acceptedStereo.presentable(consumer.frame().epoch,cameraStatus.activation,steadyMilliseconds(),session.referenceEpoch)){
+                const auto presentAt=steadyMilliseconds();
+                const bool freshEyes=readyEyePair(eyeFrames,cameraStatus.activation,presentAt);
+                const auto imageTime=std::min(eyeFrames[0].sampleTime,eyeFrames[1].sampleTime);
+                const bool trackedHandoff=tracking&&stereoTracked&&anchored&&!surroundTransition
+                    &&(session.gzWeaponHandoff.mayRetain(cameraStatus,presentAt,imageTime)
+                       ||(session.focused&&!session.manualScreenSelected&&mayRetainGzMap(
+                            session.gzInput,cameraStatus,session.controllerFrame,eyeFrames[0],presentAt))
+                       ||session.continueHandoff.mayRetain(cameraStatus,presentAt,imageTime));
+                if(liveReady&&regionsValid&&(mayReprojectAcceptedStereo(cameraStatus,leavingTrackedTitle)||trackedHandoff)
+                   &&acceptedStereo.presentable(consumer.frame().epoch,cameraStatus.activation,presentAt,session.referenceEpoch)){
                     layer=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection);end.layerCount=1;end.layers=&layer;++projectionFrames;
                     if(!freshEyes||cameraStatus.suspended)++retainedStereoFrames;
                     menuReturnPending=false;
-                }else if(tracking&&menuReturnPending&&cameraStatus.active&&!cameraStatus.suspended&&anchored&&screen.ready){
+                }else if(anchored&&screen.ready&&mayPresentPendingMenu(cameraStatus,menuReturnPending,tracking&&stereoTracked)){
                     // Keep the last native menu quad until this return has a
                     // complete new stereo pair. Never use old gameplay eyes or
                     // fall back to a screen after gameplay tracking is lost.
-                    end.layerCount=1;end.layers=&layer;++stats.submittedScreens;
+                    end.layerCount=1;end.layers=&layer;++stats.submittedScreens;++windowPendingMenu;
                 }
             }else if(tracking&&anchored&&screen.ready){end.layerCount=1;end.layers=&layer;++stats.submittedScreens;}
         }
@@ -2236,7 +2911,7 @@ RuntimeStats runTheatre(TextureMailbox& source,const TheatreConfig& config,const
         const auto stageSubmitDone=XrStageDiagnostics::Clock::now();
         const auto submitDone=steadyMilliseconds();
         const bool recordedStereo=end.layerCount&&layer==reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection);
-        const bool recordable=!surroundTransition&&(recordedStereo?consumer.frame().sequence&&consumer.eyes()[1].sourceSequence==eyeFrames[1].sourceSequence
+        const bool recordable=!useFrozen&&(recordedStereo?consumer.frame().sequence&&consumer.eyes()[1].sourceSequence==eyeFrames[1].sourceSequence
             :end.layerCount&&consumer.frame().sequence&&!cameraStatus.active&&!cameraStatus.pending);
         video.frame(session.device.Get(),session.context.Get(),recordable?consumer.texture():nullptr,recordedStereo?1u:0u,
             recordedStereo?&consumer.eyes()[1]:nullptr,consumer.frame());
@@ -2275,7 +2950,7 @@ RuntimeStats runTheatre(TextureMailbox& source,const TheatreConfig& config,const
         // Record the transition, with a bounded reminder during a long gap.
         if(noLayers&&(!priorNoLayers||submitDone-lastEmptyLog>=1000)){
             lastEmptyLog=submitDone;
-            const auto& selected=surroundTransition?surroundFrames:eyeFrames;
+            const auto& selected=selectedEyes;
             log("XR no layers frame="+std::to_string(stats.frames)
                 +" head_flags="+std::to_string(head.locationFlags)+" view_flags="+std::to_string(viewState.viewStateFlags)
                 +" head_fault="+std::to_string(headFault)
@@ -2289,6 +2964,15 @@ RuntimeStats runTheatre(TextureMailbox& source,const TheatreConfig& config,const
                 +" age_before_submit_ms="+std::to_string(uploadDone>=selected[0].sampleTime?uploadDone-selected[0].sampleTime:0)
                 +" epoch="+std::to_string(eyeEpoch)+" activation="+std::to_string(cameraStatus.activation)
                 +" source_activation="+std::to_string(selected[0].activation)
+                +" menu_generation="+std::to_string(cameraStatus.menuGeneration)
+                +" source_menu="+std::to_string(selected[0].delivery.menuGeneration)
+                +" source_tagged="+std::to_string(selected[0].delivery.complete())
+                +" source_handset="+std::to_string(selected[0].delivery.handheld)
+                +" handset="+std::to_string(cameraStatus.nativeIdroidOpen)
+                +" gz_field="+std::to_string(session.gzInput.menu&&!session.gzInput.menu->idroid&&!session.gzInput.menu->pause)
+                +" gz_owner="+std::to_string(session.gzInput.playerOwner&&session.gzInput.playerOwner==cameraStatus.sourcePlayerOwner
+                    &&session.gzInput.camera==cameraStatus.sourceCamera)
+                +" live_pair="+std::to_string(liveReady)
                 +" scene_transition="+std::to_string(cameraStatus.sceneTransitionActivation));
         }
         priorNoLayers=noLayers;
@@ -2302,7 +2986,10 @@ RuntimeStats runTheatre(TextureMailbox& source,const TheatreConfig& config,const
             ++windowSubmissions;
             if(emptyStereo)++windowEmpty;
             if(end.layerCount&&layer==reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection)
-               &&eyeFrames[0].sourceSequence!=lastProjectionSource){++windowNewPairs;lastProjectionSource=eyeFrames[0].sourceSequence;}
+               &&eyeFrames[0].sourceSequence!=lastProjectionSource){
+                ++windowNewPairs;lastProjectionSource=eyeFrames[0].sourceSequence;
+                if(lastProjectionSource==delayedSource)++windowDelayedPairs;
+            }
         }
         if(cycleEnd-performanceAt>=5000){
             const double seconds=static_cast<double>(cycleEnd-performanceAt)/1000.0;
@@ -2313,6 +3000,8 @@ RuntimeStats runTheatre(TextureMailbox& source,const TheatreConfig& config,const
                 +" no_tracking="+std::to_string(windowNoTracking)+" no_layers="+std::to_string(windowNoLayers)
                 +" slow_submit="+std::to_string(windowSlowSubmit)+" retained_over_500ms="+std::to_string(windowLongRetention)
                 +" max_image_age_ms="+std::to_string(windowMaxImageAge)
+                +" delayed_pairs="+std::to_string(windowDelayedPairs)
+                +" pending_menu_frames="+std::to_string(windowPendingMenu)
                 +" camera_transition_frames="+std::to_string(windowCameraTransitions));
             if(windowSubmissions)log("XR performance runtime_hz="+std::to_string(frame.predictedDisplayPeriod>0?1e9/static_cast<double>(frame.predictedDisplayPeriod):0)
                 +" submissions_fps="+std::to_string(static_cast<double>(windowSubmissions)/seconds)
@@ -2320,7 +3009,7 @@ RuntimeStats runTheatre(TextureMailbox& source,const TheatreConfig& config,const
                 +" repeated_or_empty="+std::to_string(windowSubmissions-windowNewPairs)+" empty="+std::to_string(windowEmpty));
             performanceAt=cycleEnd;windowSubmissions=windowNewPairs=windowEmpty=0;
             windowFrames=windowNoRender=windowNoTracking=windowNoLayers=windowSlowSubmit=0;
-            windowLongRetention=windowMaxImageAge=windowCameraTransitions=0;
+            windowLongRetention=windowMaxImageAge=windowCameraTransitions=windowDelayedPairs=windowPendingMenu=0;
         }
         if(emptyStereo){
             ++emptyStereoFrames;

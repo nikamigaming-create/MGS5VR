@@ -20,12 +20,9 @@
 
 namespace mgs5vr {
 namespace {
-using PresentFn=HRESULT(WINAPI*)(IDXGISwapChain*,UINT,UINT);
-using ResizeFn=HRESULT(WINAPI*)(IDXGISwapChain*,UINT,UINT,UINT,DXGI_FORMAT,UINT);
-PresentFn originalPresent{};
-ResizeFn originalResize{};
 TextureMailbox* destination{};
 std::mutex captureMutex;
+unsigned resizing{};
 IDXGISwapChain* selected{}; // Identity only. Never hold a backbuffer or swapchain reference across Present.
 HWND selectedWindow{};
 bool failed{};
@@ -52,7 +49,7 @@ HRESULT WINAPI present(IDXGISwapChain* swap,UINT interval,UINT flags){
     bool pace=false;
     if(!(flags&DXGI_PRESENT_TEST)) {
         std::lock_guard lock(captureMutex);
-        if(!failed)try {
+        if(!failed&&!resizing)try {
             DXGI_SWAP_CHAIN_DESC desc{};checkHr(swap->GetDesc(&desc),"Get game swapchain");
             DWORD owner=0;GetWindowThreadProcessId(desc.OutputWindow,&owner);
             if(owner==GetCurrentProcessId()&&desc.BufferDesc.Width>=640&&desc.BufferDesc.Height>=360
@@ -92,7 +89,7 @@ HRESULT WINAPI present(IDXGISwapChain* swap,UINT interval,UINT flags){
         catch(...){failed=true;log("Capture suspended: unexpected exception");}
     }
     const auto captured=Clock::now();if(pace)paceNativePresent();const auto paced=Clock::now();
-    const auto result=originalPresent(swap,pace?0:interval,flags);
+    const auto result=swap->Present(pace?0:interval,flags);
     if(call<=3)log("Game Present returned: call="+std::to_string(call)+" flags="+std::to_string(flags)+" result="+std::to_string(static_cast<uint32_t>(result)));
     if(pace){const auto elapsed=[](auto begin,auto end){return std::chrono::duration<double,std::milli>(end-begin).count();};
         recordNativePresent(elapsed(entered,captured),elapsed(captured,paced),elapsed(paced,Clock::now()));}
@@ -104,11 +101,18 @@ HRESULT WINAPI present(IDXGISwapChain* swap,UINT interval,UINT flags){
     return result;
 }
 HRESULT WINAPI resize(IDXGISwapChain* swap,UINT count,UINT width,UINT height,DXGI_FORMAT format,UINT flags){
-    // Serialize capture with resize. Mailbox owns copies, never backbuffer references.
+    // Invalidate before resize, but never call the graphics stack with our
+    // capture lock held. A window callback can re-enter on this very thread.
+    {
+        std::lock_guard lock(captureMutex);
+        if(selected==swap){destination->invalidate();invalidateSceneCapture();stopNativeMenuSurface();selected=nullptr;failed=false;log("Game swapchain resize");}
+        invalidateOpticNativeLightingProbe();
+        ++resizing;
+    }
+    const auto result=swap->ResizeBuffers(count,width,height,format,flags);
     std::lock_guard lock(captureMutex);
-    if(selected==swap){destination->invalidate();invalidateSceneCapture();stopNativeMenuSurface();selected=nullptr;failed=false;log("Game swapchain resize");}
-    invalidateOpticNativeLightingProbe();
-    return originalResize(swap,count,width,height,format,flags);
+    --resizing;
+    return result;
 }
 void mh(MH_STATUS status,const char* operation){
     if(status!=MH_OK)throw std::runtime_error(std::string(operation)+": "+MH_StatusToString(status));
@@ -121,7 +125,7 @@ struct Dummy {
     ~Dummy(){context.Reset();device.Reset();swap.Reset();if(window)DestroyWindow(window);}
 };
 }
-void installCaptureHook(TextureMailbox& mailbox,bool nativeBinocularMaterial,
+void installCaptureHook(TextureMailbox& mailbox,HANDLE factoryReady,bool nativeBinocularMaterial,
                         bool opticLightingDiagnostics){
     Dummy dummy;
     dummy.window=CreateWindowExW(0,L"STATIC",L"MGS5VR capture initialization",WS_OVERLAPPED,0,0,32,32,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
@@ -132,21 +136,13 @@ void installCaptureHook(TextureMailbox& mailbox,bool nativeBinocularMaterial,
     const D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0;
     checkHr(D3D11CreateDeviceAndSwapChain(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&level,1,D3D11_SDK_VERSION,
         &desc,&dummy.swap,&dummy.device,nullptr,&dummy.context),"Create capture probe device");
-    auto** table=*reinterpret_cast<void***>(dummy.swap.Get());
-    void* presentAddress=table[8];void* resizeAddress=table[13];
     const auto init=MH_Initialize();if(init!=MH_OK&&init!=MH_ERROR_ALREADY_INITIALIZED)mh(init,"Initialize MinHook");
     destination=&mailbox;
-    mh(MH_CreateHook(presentAddress,reinterpret_cast<void*>(&present),reinterpret_cast<void**>(&originalPresent)),"Create Present hook");
-    try {
-        mh(MH_CreateHook(resizeAddress,reinterpret_cast<void*>(&resize),reinterpret_cast<void**>(&originalResize)),"Create ResizeBuffers hook");
-        mh(MH_QueueEnableHook(presentAddress),"Queue Present hook");
-        mh(MH_QueueEnableHook(resizeAddress),"Queue ResizeBuffers hook");
-        mh(MH_ApplyQueued(),"Enable capture hooks");
-    }catch(...){MH_DisableHook(presentAddress);MH_DisableHook(resizeAddress);MH_RemoveHook(presentAddress);MH_RemoveHook(resizeAddress);throw;}
+    installRenderSizeHooks(dummy.swap.Get(),SwapchainCapture{present,resize});
+    if(factoryReady)SetEvent(factoryReady);
     installSceneCapture(dummy.device.Get());
     installUiClip(dummy.device.Get());
     installOpticNativeLightingProbe(dummy.device.Get(),nativeBinocularMaterial,opticLightingDiagnostics);
-    installRenderSizeHooks(dummy.swap.Get());
     log("D3D11 capture hooks installed; native stereo awaits a complete scene draw pair");
 }
 void stopCapture() noexcept {

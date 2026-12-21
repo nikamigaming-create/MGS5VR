@@ -199,6 +199,19 @@ def inspect_body(live,seconds=120.,policy=None):
     if (policy or {}).get('traversal') is True:
         from .traversal_probe import inspect
         return inspect(live, seconds, policy)
+    if (policy or {}).get('pouch_draws') is True:
+        from .body_gear import inspect_pouch_draws
+        if policy.get('full_body') is True:
+            from .size_probe import apply_controls
+            original=next(row['value'] for row in live.bindings['settings'] if row['name']=='settings.full_body')
+            try:
+                if not int(original):
+                    apply_controls(live,{'settings.full_body':2})
+                return inspect_pouch_draws(live,seconds,policy)
+            finally:
+                if not int(original):
+                    apply_controls(live,{'settings.full_body':original})
+        return inspect_pouch_draws(live,seconds,policy)
     if (policy or {}).get('camera_grab') is True:
         from .body_gear import inspect_camera_grab
         return inspect_camera_grab(live, seconds)

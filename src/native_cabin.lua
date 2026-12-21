@@ -6,12 +6,28 @@ if type(mvars)~='table' or type(title_sequence)~='table' then return 'unavailabl
 -- Only the unlocked helicopter title gets the ACC landing policy. Hospital
 -- onboarding, New Game (2), MGO (3), saves and native progression stay owned
 -- by the game. Menu and cassette Continue dispatch through this same setter.
+-- Native flags may be numeric. Lua considers even 0 true. Recheck both
+-- flags when Continue is dispatched, since the title may have closed.
+local function enabled(value)
+ return value==true or (type(value)=='number' and value~=0)
+end
+local function isTitle()
+ return type(gvars)=='table' and enabled(gvars.ini_isTitleMode)
+end
+local function isHelicopter()
+ if type(vars)~='table' or type(vars.missionCode)~='number' or type(TppMission)~='table'
+  or type(TppMission.IsHelicopterSpace)~='function' then return false end
+ local ok,value=pcall(TppMission.IsHelicopterSpace,vars.missionCode)
+ return ok and enabled(value)
+end
+local title,helicopter=isTitle(),isHelicopter()
+local inCabin=title and helicopter
 local handoff=mvars.mgs5vr_titleAccHandoff
-if requested and gvars.ini_isTitleMode and TppMission.IsHelicopterSpace(vars.missionCode) then
+if requested and inCabin then
  if not handoff and type(title_sequence.SetOnSelectFlag)=='function' then
   handoff={original=title_sequence.SetOnSelectFlag}
   handoff.wrapper=function(flag)
-   if flag==0 and gvars.ini_isTitleMode and TppMission.IsHelicopterSpace(vars.missionCode) then flag=1 end
+   if flag==0 and isTitle() and isHelicopter() then flag=1 end
    return handoff.original(flag)
   end
   mvars.mgs5vr_titleAccHandoff=handoff
@@ -97,15 +113,14 @@ local function restore(s)
  mvars.mgs5vr_cabinNpcDisabled=nil
  return sameScene
 end
-local helicopter=TppMission.IsHelicopterSpace(vars.missionCode)
-local inCabin=gvars.ini_isTitleMode and helicopter
 if saved then
+ if type(vars)~='table' or type(vars.missionCode)~='number' then return 'unavailable' end
  if vars.missionCode~=saved.mission then restore(saved);return 'cabin actors retired after saved scene loaded' end
  -- Closing Continue's widget is not cancellation of an accepted asynchronous
  -- buddy load. Finish that transaction in the same helicopter, even after
  -- ClearTitleMode. Do not initiate a new title override in ordinary ACC play.
- if helicopter and (not gvars.ini_isTitleMode or not requested) and not saved.phase then
-  return gvars.ini_isTitleMode and 'cabin actors retained in helicopter' or 'cabin actors retained while selected game loads'
+ if helicopter and (not title or not requested) and not saved.phase then
+  return title and 'cabin actors retained in helicopter' or 'cabin actors retained while selected game loads'
  end
 end
 if (not requested or not inCabin) and not (saved and saved.phase and helicopter) then

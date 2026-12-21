@@ -82,6 +82,22 @@ return function(source)
  check(e.title_sequence.SetOnSelectFlag==setter,'retire the title handoff wrapper')
  e,c,r=fixture();e.vars.missionCode=10010;r(true)
  check(e.title_sequence.SetOnSelectFlag(0)==0,'hospital onboarding retains native Continue')
+ for _,flag in ipairs({0,false,'0'}) do
+  e,c,r=fixture();e.gvars.ini_isTitleMode=flag
+  check(r(true)=='idle' and c.load==0 and e.title_sequence.SetOnSelectFlag(0)==0,'inactive title cannot change Continue or actors')
+  e,c,r=fixture();e.TppMission.IsHelicopterSpace=function()return flag end
+  check(r(true)=='idle' and c.load==0 and e.title_sequence.SetOnSelectFlag(0)==0,'inactive helicopter cannot claim title')
+ end
+ e,c,r=fixture();e.gvars.ini_isTitleMode=1;e.TppMission.IsHelicopterSpace=function()return 1 end
+ check(r(true)=='dog block requested' and e.title_sequence.SetOnSelectFlag(0)==1,'numeric active title and helicopter permit ACC')
+ e.gvars.ini_isTitleMode=0
+ check(e.title_sequence.SetOnSelectFlag(0)==0,'zero title flag releases Continue before the next update')
+ e.gvars.ini_isTitleMode=1;e.TppMission.IsHelicopterSpace=function()return 0 end
+ check(e.title_sequence.SetOnSelectFlag(0)==0,'zero helicopter flag releases Continue before the next update')
+ e.TppMission.IsHelicopterSpace=function()error('mission changing')end
+ check(e.title_sequence.SetOnSelectFlag(0)==0,'unavailable helicopter query preserves Continue')
+ e,c,r=fixture();e.gvars.ini_isTitleMode=nil
+ check(r(true)=='idle' and c.load==0,'unknown title cannot initiate a cabin override')
  -- Continue can close title before the asynchronous buddy block publishes.
  e,c,r=fixture();r(true);e.title_sequence.ClearTitleMode();e.gvars.ini_isTitleMode=false;c.active=2;c.dogPosition=false
  check(r(false)=='native rats positioned; waiting for native dog position' and c.call==1 and e.vars.buddyType==1,'finish pending load after Continue without changing restored buddy choice')

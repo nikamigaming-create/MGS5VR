@@ -1,6 +1,6 @@
 // Owned-installation layout metadata only; no native geometry or skin data.
 // SHA-256 admission covers each complete native buffer, including padding.
-struct ForearmMesh { size_t first,end,positions,count,attributes,stride,uv; std::span<const ForearmIndexRange> lods; };
+struct ForearmMesh { size_t first,end,positions,count,attributes,stride,uv; std::span<const ForearmIndexRange> lods; CuffLining lining{}; };
 struct ForearmProfile { const char* name; std::array<UINT,3> bytes; std::array<const char*,3> hashes; float elbow; std::span<const ForearmMesh> meshes; };
 constexpr ForearmIndexRange lods0_15[]{{19149,23763}};
 constexpr ForearmIndexRange lods0_16[]{{23763,23793}};
@@ -221,8 +221,8 @@ constexpr ForearmIndexRange lods14_21[]{{38373,39141},{38769,39423},{39222,39774
 constexpr ForearmMesh meshes14[]{
     {24843,32790,32016,955,82000,32,28,lods14_18},
     {32790,34809,43488,217,112560,32,28,lods14_19},
-    {34809,38373,46096,285,119504,32,28,lods14_20},
-    {38373,40461,49520,181,128624,32,28,lods14_21},
+    {34809,38373,46096,285,119504,32,28,lods14_20,CuffLining::sna3},
+    {38373,40461,49520,181,128624,32,28,lods14_21,CuffLining::sna3},
 };
 constexpr ForearmIndexRange lods15_16[]{{16359,16650}};
 constexpr ForearmIndexRange lods15_17[]{{16650,16680}};

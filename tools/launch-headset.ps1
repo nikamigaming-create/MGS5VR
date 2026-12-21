@@ -4,7 +4,8 @@ param(
     [switch]$MetaLink,
     [switch]$CheckOnly,
     [switch]$Probe,
-    [switch]$RestartSteam
+    [switch]$RestartSteam,
+    [string]$GameExe
 )
 $ErrorActionPreference='Stop'
 if ($MetaLink -and -not $RuntimeManifest) {
@@ -13,15 +14,29 @@ if ($MetaLink -and -not $RuntimeManifest) {
     $RuntimeManifest=Join-Path $mgsLinkProgramFiles 'Oculus\Support\oculus-runtime\oculus_openxr_64.json'
 }
 $mgsSaved=Get-ItemProperty -LiteralPath 'HKCU:\Software\Nikami\MGS5VR\Launcher' -ErrorAction SilentlyContinue
-if (-not $GameDir -and -not $Probe) {
-    if ($mgsSaved.TppExe) { $GameDir=Split-Path -Parent $mgsSaved.TppExe }
-}
 if (-not $Probe) {
-    if (-not $GameDir) { throw 'Select TPP in the launcher first, or pass -GameDir with the folder containing mgsvtpp.exe.' }
-    $mgsTarget=(Resolve-Path -LiteralPath $GameDir).Path
-    $mgsExe=Join-Path $mgsTarget 'mgsvtpp.exe'
-    if (-not (Test-Path -LiteralPath $mgsExe -PathType Leaf)) { throw 'Select the folder containing mgsvtpp.exe.' }
-    if (Get-Process -Name mgsvtpp -ErrorAction SilentlyContinue | Where-Object { -not $_.WaitForExit(0) }) {
+    if ($GameExe -and $GameDir) { throw 'Choose either -GameExe or -GameDir.' }
+    if ($GameDir) {
+        $mgsCandidates=@('mgsvtpp.exe','MgsGroundZeroes.exe') | ForEach-Object { Join-Path $GameDir $_ } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+        if (@($mgsCandidates).Count -ne 1) { throw 'Select one game with -GameExe or supply a folder containing exactly one MGSV executable.' }
+        $GameExe=@($mgsCandidates)[0]
+    } elseif (-not $GameExe) {
+        # Play.cmd and Play-Dev.cmd deploy the configured TPP slot by default.
+        # The Field Kit passes its exact selected executable explicitly.
+        $GameExe=@($mgsSaved.TppExe,$mgsSaved.GzExe) |
+            Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+    }
+    if (-not $GameExe -or !(Test-Path -LiteralPath $GameExe -PathType Leaf)) { throw 'Choose mgsvtpp.exe or MgsGroundZeroes.exe.' }
+    $mgsExe=(Resolve-Path -LiteralPath $GameExe).Path
+    $mgsTarget=Split-Path -Parent $mgsExe
+    $mgsAppId=switch ([IO.Path]::GetFileName($mgsExe)) {
+        'mgsvtpp.exe' { '287700' }
+        'MgsGroundZeroes.exe' { '311340' }
+        default { throw 'Choose mgsvtpp.exe or MgsGroundZeroes.exe.' }
+    }
+    if ($RestartSteam -and $mgsAppId -eq '311340') { throw 'Launch Ground Zeroes with Steam already running.' }
+    if (Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($mgsExe)) -ErrorAction SilentlyContinue | Where-Object { -not $_.WaitForExit(0) }) {
         throw 'Close the current MGSV session before starting the headset session.'
     }
 }
@@ -91,8 +106,8 @@ try {
         # Direct launch keeps XR settings local to MGSV, but Explorer does not
         # supply Steam's app identity. Set it for this child, including when a
         # different game's identity was inherited from the parent launcher.
-        $env:SteamAppId='287700'
-        $env:SteamGameId='287700'
+        $env:SteamAppId=$mgsAppId
+        $env:SteamGameId=$mgsAppId
         $mgsGame=Start-Process -FilePath $mgsExe -WorkingDirectory $mgsTarget -WindowStyle Normal -PassThru
         Write-Output ('Headset game launched, PID '+$mgsGame.Id+'. Steam and other applications were retained.')
     }

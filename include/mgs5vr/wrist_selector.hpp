@@ -1,4 +1,5 @@
 #pragma once
+#include "wrist_kit.hpp"
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -12,4 +13,5 @@ WristSelectorImage makeWristSelectorImage(const EquipmentLabels& labels);
 // The effective opening gesture, followed by the native route to deployment.
 // Cached by the stereo renderer; this is an ACC help label, not a menu replica.
 WristSelectorImage makeAccWristHintImage(std::string_view idroidBinding);
+WristSelectorImage makeWristKitImage(const WristKitFrame& frame);
 }

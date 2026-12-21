@@ -1,6 +1,7 @@
 #pragma once
 #include "core.hpp"
 #include <span>
+#include <string_view>
 
 namespace mgs5vr {
 struct RigContinuityKey {
@@ -47,9 +48,60 @@ struct StationaryBodyPose {Vec3 pelvis,leftHip,rightHip,leftShoulder,rightShould
 std::optional<Pose> stationaryLowerBodyDelta(const StationaryBodyPose& body,Pose torsoDelta);
 struct ArmPose { Pose shoulder,elbow,wrist; };
 struct ArmSolution { ArmPose pose; bool reachClamped{}; };
+// Joint origins in one reference space. Wrists come from the existing grip path.
+struct TrackedUpperBody {
+    Vec3 chest,neck;
+    std::array<Vec3,2> shoulders,elbows;
+    TrackedUpperBody inSpace(Pose destinationFromTracking) const;
+};
+enum class BodyTrackingState : uint8_t {
+    disabled,
+    unavailable,
+    tracker_failed,
+    inactive,
+    low_fidelity,
+    low_confidence,
+    stale,
+    untracked_joint,
+    active,
+    simulated
+};
+struct BodyTrackingStatus {
+    BodyTrackingState state{BodyTrackingState::unavailable};
+    bool enabled{true};
+    bool available{};
+    bool active{};
+    bool simulated{};
+    int32_t fidelity{};
+    float confidence{};
+    int64_t ageMs{};
+    uint8_t missingJointMask{};
+};
+inline std::string_view bodyTrackingStateName(BodyTrackingState state) noexcept {
+    switch (state) {
+        case BodyTrackingState::disabled: return "disabled";
+        case BodyTrackingState::unavailable: return "unavailable";
+        case BodyTrackingState::tracker_failed: return "tracker_failed";
+        case BodyTrackingState::inactive: return "inactive";
+        case BodyTrackingState::low_fidelity: return "low_fidelity";
+        case BodyTrackingState::low_confidence: return "low_confidence";
+        case BodyTrackingState::stale: return "stale";
+        case BodyTrackingState::untracked_joint: return "untracked_joint";
+        case BodyTrackingState::active: return "active";
+        case BodyTrackingState::simulated: return "simulated";
+    }
+    return "unavailable";
+}
+void publishBodyTrackingOverride(const TrackedUpperBody& sample, uint64_t expiresMs);
+void clearBodyTrackingOverride();
+std::optional<TrackedUpperBody> bodyTrackingOverrideSnapshot(uint64_t nowMs);
+Vec3 trackedElbowHint(Vec3 shoulder,Vec3 wrist,Vec3 elbow,Vec3 fallback);
+Pose trackedClavicle(Pose clavicle,const ArmPose& arm,Pose wrist,Vec3 shoulder);
 struct GroundedLegSolution { ArmSolution leg; float scale{1}; };
 // Unreachable contacts clamp reach; they never change the skeleton's size.
-std::optional<GroundedLegSolution> solveGroundedLeg(const ArmPose& native,Pose contact);
+struct ArmSurface;
+std::optional<GroundedLegSolution> solveGroundedLeg(const ArmPose& native,Pose contact,
+    const ArmSurface* kneeFloor=nullptr,Vec3 outward={});
 // A common pelvis translation lets the fixed-length spine reach the neck and
 // both fixed-length legs reach their floor contacts without moving the eyes.
 std::optional<Vec3> groundedPelvisShift(const ArmPose& spine,Pose neck,
@@ -65,6 +117,10 @@ struct ArmBasis { Vec3 upperAxis,forearmAxis; Vec3 elbowBend{0,0,1},wristUp{0,1,
 // Owned Snake face0/3/4: SKL_004_HEAD to SKL_430_EYEL/431_EYER midpoint.
 // Authored FOX head basis is +Y up, +Z forward (not OpenXR's -Z forward).
 inline constexpr Vec3 nativeEyeFromHead{0,.08700009f,.106f};
+// Rotate the posed neck around a fixed eye inside the available spine reach.
+// All points and directions use the same FOX pose space.
+Pose articulatedFieldNeck(Pose neutral,Pose eye,Vec3 lumbar,float reach,Vec3 gaze,Vec3 travel,
+                          const TrackedUpperBody* tracking=nullptr);
 // A shared model-space transform for the spine, clavicles and arm roots.
 // uprightHead carries the camera's yaw, without tracked look pitch or roll.
 std::optional<Pose> upperBodyPlacement(Pose chest,Vec3 shoulderCenter,Pose uprightHead);
@@ -80,7 +136,7 @@ std::optional<Quat> trackedTorsoHeading(Pose viewer,Vec3 handsMidpoint,Quat prim
 class BodyHeadingState {
 public:
     std::optional<Quat> update(Quat locomotion,Quat view,bool prone,uint64_t time,RigContinuityKey key,
-                               std::optional<Quat> handHeading=std::nullopt);
+                               std::optional<Quat> handHeading=std::nullopt,bool followNeckYaw=true);
     void reset(){*this={};}
 private:
     RigContinuityKey key_{};
@@ -91,6 +147,22 @@ private:
 // A chest can pitch through vertical while prone. Its lateral axis supplies
 // the same heading to camera placement and complete-body retargeting.
 std::optional<Quat> nativeTorsoHeading(Pose chest);
+std::optional<Pose> thighHolster(Vec3 leftHip,Vec3 rightHip,Vec3 rightKnee);
+// Local skeleton space. Only the collar can twist around the chest/neck
+// segment. Never use this as a transform for the head, legs or holster.
+struct HolsterView {Pose chest;float elbowBias{};};
+HolsterView holsterView(Pose chest,Vec3 neck,Vec3 shoulder,const std::array<Vec3,2>& eyes,
+                        Vec3 gaze,Vec3 grip,bool crouched,bool tracked);
+Pose holsterClavicle(Pose clavicle,const ArmPose& arm,Pose wrist,const std::array<Vec3,2>& eyes,
+                     Vec3 grip,float inspection);
+struct FieldPosture {
+    Pose body;
+    Vec3 footShift;
+};
+// One native model space, after heading placement and before joint IK.
+// The body can follow a real lean. A gaze rotation cannot move either foot.
+std::optional<FieldPosture> fieldPostureAtEye(Vec3 pelvis,Vec3 eye,Vec3 up,bool crouched,
+    const std::array<ArmPose,2>& legs,Vec3 headTravel={});
 // Preserve native posture pitch/roll. Only viewer yaw and translation retarget
 // the native upper body; the spine solve then limits it to anatomical reach.
 std::optional<Pose> fullBodyPlacement(Pose chest,Pose nativeHead,Pose uprightHead);
@@ -99,7 +171,8 @@ std::optional<ArmSurface> headClearanceSurface(Vec3 point,Vec3 leftEye,Vec3 righ
 std::optional<ArmSurface> armHeadClearanceSurface(const ArmPose& arm,Vec3 eye,float radius);
 std::optional<ArmSurface> armHeadClearanceSurface(const ArmPose& arm,Vec3 leftEye,Vec3 rightEye,float radius,float sleeveRadius=0);
 // Native lumbar, chest, neck channels; the separate waist pivot stays native.
-std::optional<ArmSolution> solveSpine(const ArmPose& native,Pose neckTarget,const ArmSurface* chestSurface=nullptr);
+std::optional<ArmSolution> solveSpine(const ArmPose& native,Pose neckTarget,const ArmSurface* chestSurface=nullptr,
+                                      const TrackedUpperBody* tracking=nullptr);
 std::optional<ArmSolution> solveArm(const ArmPose& animated,Pose wristTarget,Vec3 bendHint,
                                   const ArmBasis* basis=nullptr,const ArmSurface* elbowSurface=nullptr);
 // Reach-limited fallback when no elbow bend clears the head at the desired wrist.

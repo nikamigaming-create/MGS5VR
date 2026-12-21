@@ -44,7 +44,6 @@ $mgsExe=(Resolve-Path -LiteralPath $GameExe).Path
 $mgsName=[IO.Path]::GetFileName($mgsExe)
 if ($mgsName -notin @('mgsvtpp.exe','MgsGroundZeroes.exe')) { throw 'Choose mgsvtpp.exe or MgsGroundZeroes.exe.' }
 $mgsTpp=$mgsName -ieq 'mgsvtpp.exe'
-$mgsApp=if ($mgsTpp) {'287700'} else {'311340'}
 if (Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($mgsExe)) -ErrorAction SilentlyContinue | Where-Object { -not $_.WaitForExit(0) }) {
     throw 'Close the game normally before applying resolution. The launcher will not terminate it.'
 }
@@ -108,10 +107,5 @@ if ($Preset -ne 'Current') {
     Write-Output 'Depth of field OFF. Motion blur OFF. PC preview: 1280 x 720 with the matching DLL. Check ACTUAL after launch.'
 } else { Write-Output 'Keeping existing game graphics settings.' }
 if ($Mode -eq 'Launch') {
-    if ($mgsTpp) {
-        & (Join-Path $PSScriptRoot 'launch-headset.ps1') -GameDir ([IO.Path]::GetDirectoryName($mgsExe))
-    } else {
-        Start-Process ('steam://rungameid/'+$mgsApp)
-        Write-Output 'Ground Zeroes launch requested through Steam.'
-    }
+    & (Join-Path $PSScriptRoot 'launch-headset.ps1') -GameExe $mgsExe -RuntimeManifest $RuntimeManifest
 }

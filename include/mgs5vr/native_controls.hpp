@@ -2,6 +2,7 @@
 #include "controls.hpp"
 #include "input_bridge.hpp"
 #include "core.hpp"
+#include <optional>
 
 namespace mgs5vr {
 struct NativeTermsMenu {
@@ -111,6 +112,51 @@ private:
 // A spatial rack owns title selection. Sticks, grips and face buttons must not
 // also navigate its hidden native menu; only a selected tape confirms it.
 GamepadSample cabinTitleGamepad(GamepadSample sample,bool spatialTitle,bool confirm,bool nativeMenu=false) noexcept;
+// Held buttons and stick navigation must be released on a handoff to the
+// native title. This includes user remaps that bind Trigger to Confirm.
+class TitlePanelRelease {
+public:
+    bool consume(bool entering,bool nativePanel,GamepadSample mapped) noexcept {
+        if(!nativePanel){waiting_=false;return false;}
+        if(entering)waiting_=true;
+        if(!waiting_)return false;
+        if(!entering&&!gamepadHasIntent(mapped))waiting_=false;
+        return true;
+    }
+private:
+    bool waiting_{};
+};
+
+// A Menu binding produces a pulse long enough for the game to poll START.
+// In the cabin the terminal can change owners before that pulse ends. Once
+// it does, the remainder must never reach the next owner as another press.
+class IdroidMenuPress {
+public:
+    struct Action { bool began{}, sendStart{}; };
+
+    Action update(bool active, bool handledByVr, std::optional<bool> cabinTerminalOpen) noexcept {
+        if(!active){
+            *this={};
+            return {};
+        }
+        const bool began=!active_;
+        if(began)initialTerminal_=cabinTerminalOpen;
+        active_=true;
+        if(handledByVr || initialTerminal_!=cabinTerminalOpen)consumed_=true;
+        return {began,!consumed_};
+    }
+    // A readiness gap after a delivered START is a release from the game's
+    // perspective. A gap before first delivery must still allow the press.
+    void observeCabinStart(bool sent) noexcept {
+        if(!active_||consumed_||!initialTerminal_.has_value())return;
+        if(sent)sent_=true;
+        else if(sent_)consumed_=true;
+    }
+private:
+    std::optional<bool> initialTerminal_;
+    bool active_{}, consumed_{}, sent_{};
+};
+
 // Keep native Back taps intact. A deliberate held Back can dismiss an iDroid
 // terminal whose tutorial has disabled its ordinary cancel path.
 class IdroidBackRecovery {
@@ -212,6 +258,7 @@ class NativeControls {
 public:
     NativeControlSample update(const ControlBindings& bindings,const PhysicalControls& physical,bool screenMode=false);
     bool selected() const {return selected_||screenMode_;}
+    bool exclusive() const {return selected()||releaseRequired_;}
     void suspend(){releaseRequired_=true;priorToggle_=false;resetDpad();}
 private:
     void resetDpad(){dpad_=0;shiftHeld_=waitDirectionNeutral_=waitBrowseNeutral_=false;}

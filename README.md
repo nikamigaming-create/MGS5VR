@@ -2,10 +2,19 @@
 
 ![MGS5VR — original Snake field-manual artwork](docs/images/field-header.svg)
 
-**The Phantom Pain in native stereo VR.** Tracked hands and weapons, physical
+**The Phantom Pain and Ground Zeroes in native stereo VR.** Tracked hands and weapons, physical
 binoculars and scopes, and equipment on your left wrist.
 
-**Development status — 24 October 2026:** main already includes the user-report
+**Testing the December 21 field update** — Install the newest
+[nightly](https://github.com/nikamigaming-create/MGS5VR/releases?q=nightly-&expanded=true)
+and follow [Nightly builds](docs/NIGHTLIES.md). In TPP free play, release
+both grips, face the left wrist toward you and tap **Field Kit** with the
+right index finger. Choose **Manual**, **On empty** and **Hand throw** to
+try the new interactions. The wrist picker and reload shortcut remain available.
+See [Controls](docs/CONTROLS.md#field-kit-on-the-left-forearm) for the gestures.
+
+**Development status — 21 December 2026**. Both games are required for
+[1.0](docs/STATUS.md). Development already includes the user-report
 repairs for body/arm fitting, native leg lengths, tracking and rifle support,
 contextual camera/cover/transit, left-hand iDroid, Rocket Arm and cabin interaction.
 Remaining code limits and verification gaps are separated in
@@ -31,19 +40,21 @@ They are experimental, may regress, and have not received complete headset or
 full-game acceptance. A daily job publishes only changed commits that pass its
 build, test and packaging checks; each download lists its known limitations.
 
-Experimental Windows mod. Requires your own **TPP 1.0.15.4** and a PC-connected
+Experimental Windows mod. Requires your own **TPP 1.0.15.4** or **Ground Zeroes 1.0.0.5** and a PC-connected
 OpenXR headset. Physical feedback currently comes from **Quest 3 + Touch**;
 other headsets are unverified. This is not a standalone Quest app.
 
 ## Get in
 
 1. Close the game. Download the ZIP and **extract the complete MGS5VR folder**.
-2. Open **MGS5VR-Launcher.exe**, choose **mgsvtpp.exe**, and select **Install VR**.
+2. Open **MGS5VR-Launcher.exe**, choose **mgsvtpp.exe** or **MgsGroundZeroes.exe**, and select **Install VR**.
+   For GZ use a build with the GZ rig and owned importer. The October 19 pin predates them.
    Older packages without the launcher use **Install.cmd**.
 3. Connect PC VR, select your headset software as the active OpenXR runtime,
    and choose **Launch**. Steam must be running and signed in. Use the game's
-   **Action Type** controls. `Launch-Headset.cmd` also launches the saved selection.
-4. Load **Continue → Resume Game**. Tracked VR enters automatically.
+   **Action Type** controls. For a direct launch, use
+   `Launch-Headset.cmd -MetaLink -GameExe "<full path to the game executable>"`.
+4. In TPP load **Continue → Resume Game**. In GZ choose an unlocked operation.
 
 For free roam from the helicopter, open **iDroid → Missions → Mission List**
 and change its category to **Free Roam** (default: hold left grip and flick
@@ -119,7 +130,7 @@ every native HUD effect.
 
 ## What is still experimental?
 
-TPP is the priority. Forearm-only rendering supports 20 exact native outfit
+In TPP, forearm-only rendering supports 20 exact native outfit
 layouts; broader visual acceptance, additional mounted types, exact rock/corridor
 reports and complete mission/weapon/gadget coverage remain open.
 [Current candidate and known failures](docs/CURRENT.md) track development separately

@@ -105,31 +105,41 @@ async function refresh(silent=false){
 let displayGame='';
 function displaySelection(){return {preset:$('display-preset').value,scale:Number($('display-scale').value),width:Number($('display-width').value),height:Number($('display-height').value)}}
 function paintDisplay(){
+ const gz=state?.gameExe?.toLowerCase().endsWith('mgsgroundzeroes.exe')||false;
+ $('display-preset').disabled=$('apply-display').disabled=gz;
  if(displayGame!==state?.gameExe){
   displayGame=state?.gameExe||'';
   let saved;try{saved=JSON.parse(localStorage.getItem('display:'+displayGame)||'null')}catch{}
   if(!saved&&state?.display?.requestedWidth)saved={preset:'Custom',scale:100,width:state.display.requestedWidth,height:state.display.requestedHeight};
-  if(saved&&['Current','Headset','Custom'].includes(saved.preset)){
+  $('display-preset').value='Current';
+  if(!gz&&saved&&['Current','Headset','Custom'].includes(saved.preset)){
    $('display-preset').value=saved.preset;$('display-scale').value=saved.scale;$('display-width').value=saved.width;$('display-height').value=saved.height;
   }
   displayMode();$('scale-value').textContent=$('display-scale').value+'%';
  }
  const d=state?.display;
  if(!d)return;
+ if(gz){
+  $('display-actual').textContent='Ground Zeroes keeps its native game canvas. OpenXR supplies the eye dimensions. Desktop preview is 1280 × 720.'+
+   (d.actualWidth?` ${d.live?'Live':'Last observed'} game canvas — ${d.actualWidth} × ${d.actualHeight}.`:'');
+  return;
+ }
  $('display-actual').textContent=(d.actualWidth?`${d.live?'Live game image':'Last observed game image'}: ${d.actualWidth} × ${d.actualHeight} per eye. `:'No game image measured yet. ')+(d.requestedWidth?`Saved request: ${d.requestedWidth} × ${d.requestedHeight}. `:'')+(d.live&&d.requestedWidth&&(d.actualWidth!==d.requestedWidth||d.actualHeight!==d.requestedHeight)?'The game is not rendering at the requested size. Apply with the game closed, then relaunch.':'');
 }
 function paintInstallation(){
  paintDisplay();
- $('connection').textContent=state?.gameRunning?'GAME RUNNING':state?.needsGame?'CHOOSE GAME':'GAME FOUND';$('game-path').textContent=state?.gameExe||'Select mgsvtpp.exe from your installed game.';
+ $('connection').textContent=state?.gameRunning?'GAME RUNNING':state?.needsGame?'CHOOSE GAME':'GAME FOUND';$('game-path').textContent=state?.gameExe||'Select mgsvtpp.exe or MgsGroundZeroes.exe.';
  $('game-name').textContent=state?.gameExe?.toLowerCase().endsWith('mgsgroundzeroes.exe')?'Ground Zeroes':'The Phantom Pain';
  $('launch').disabled=!state?.installed||!!state?.gameRunning;$('install').disabled=!!state?.gameRunning||!!state?.needsGame;
  $('install').textContent=state?.installed?'Update VR':'Install VR';$('install-status').textContent=state?.gameRunning?'Game is running. Put on your headset to continue.':state?.installed?'VR is installed.':'Choose your game folder, then install VR.';
 }
 async function controller(){if(!player){player=new ControllerPlayer($('controller-canvas'));await player.load();player.onPick=token=>{if(tab==='controls')act(async()=>{const rows=parseBinding(currentValue(selectedAction));if(!rows.length)rows.push({gesture:selectedAction==='system.idroid_focus'?'level':'press',milliseconds:300,inputs:[]});const row=rows[Math.min(editAlternative,rows.length-1)];row.inputs=row.inputs.includes(token)?row.inputs.filter(t=>t!==token):[...row.inputs,token];if(!row.inputs.length)row.inputs=[token];mark(selectedAction,serializeBinding(rows));paintBinding()});else if(tab==='modes'){pickedToken=token;paintModes();player.setInputs([token]);player.render();$('binding-label').textContent=pretty(token);$('cue-status').textContent='Actions for this control are listed in the selected mode.'}else{status(`${pretty(token)} selected. Game modes lists its actions in every context.`);player.setInputs([token]);player.render()}};}player.render();return player}
 async function selectTab(next){
+ if(next==='tapes'&&!catalog.lessons.length)return startTour();
  $('training').dataset.kind=next;
  tab=next;if(next!=='tour')tourPlaying=false;document.body.dataset.page=next;for(const id of ['home','training','settings','notes'])$(id).hidden=id!==(next==='tapes'||next==='controls'||next==='modes'||next==='tour'?'training':next);
- document.querySelectorAll('nav [data-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===next)));
+ const activeTab=next==='tour'&&!catalog.lessons.length?'tapes':next;
+ document.querySelectorAll('nav [data-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===activeTab)));
  if(next!=='tapes')video.pause();
  if(next==='tapes'||next==='controls'||next==='modes'||next==='tour'){
   $('lesson-view').hidden=next!=='tapes';$('binding-view').hidden=next!=='controls';$('mode-view').hidden=$('mode-cards').hidden=next!=='modes';$('tape-list').hidden=next!=='tapes';$('lesson-alternatives').hidden=next!=='tapes';$('auto-view').hidden=next!=='tapes';$('instruction-title').textContent=next==='tapes'?'Training tapes':next==='modes'?'Game modes':'Controller bindings';$('instruction-kicker').textContent=next==='tapes'?'02 / VIDEO GUIDE':next==='modes'?'03 / CONTROL REFERENCE':'04 / CONFIGURATION';
@@ -180,6 +190,13 @@ const settingCopy={
  map_control_prompts:['Map control labels','Show your current VR Confirm binding beside Map actions. Native-button mode keeps its own prompts. Restart the game after changing this.'],
  binocular_native_material:['Experimental binocular lighting','Unproven scene-lighting option; off by default. The existing housing appearance remains when unavailable. Restart the game after changing this.'],
  motion_melee:['Physical melee','Use a free-hand punch or a weapon bash. Pull your hand back before repeating.'],
+ hand_throw:['Hand-thrown support items','Squeeze at your right hip to take your selected Support throwable. Swing and release to throw. Open your hand slowly to cancel.'],
+ body_draw:['Body-mounted gear','Squeeze Ready on a mounted firearm or the chest binoculars. Grab the left-side iDroid with Support Grip. A short pull at a saved position selects that slot.'],
+ manual_reload:['Manual reload','0 uses native reload. 1 cycles on empty. 2 cycles every swap. Red stripes mean a reload is due even if the game has refilled the counter. Use Support Grip on the magazine and spare, then Grip or left trigger on the action. The Reload shortcut still works.'],
+ ammo_pouch_x_cm:['Ammo pouch · side','Centimeters from your torso. Negative moves left. Hold Support Grip on the tab to reposition in VR.'],
+ ammo_pouch_y_cm:['Ammo pouch · height','Centimeters relative to eye level. Negative moves down.'],
+ ammo_pouch_z_cm:['Ammo pouch · depth','Centimeters from your body. More negative moves forward.'],
+ teach_draw_position:['Teach a draw position','Choose 1 for hip primary, 2 for back primary, 3 for sidearm or 4 for last Support. Apply, close settings, face forward and squeeze Ready at the desired spot. A pulse confirms the save.'],
  animal_touch:['Animal interactions','Enable open-palm dog petting and rat pickup gestures.'],
  wrist_surface_lift_cm:['Wrist display clearance','Raise the displays away from the surface of your arm.'],
  wrist_selector_height_cm:['Equipment menu height','Height of the equipment picker above your wrist.'],
@@ -219,7 +236,8 @@ const settingCopy={
  binocular_actor_glow:['Binocular target glow','Highlight targets with a glow. Turning this off keeps their labels.'],
  binocular_mark_dwell_ms:['Time before automatic marking','How long to keep a person in your sights before marking them.'],
  player_height_offset_cm:['Eye height adjustment','Raise or lower your viewpoint without changing the size of the world.'],
- full_body:['Full body','Show the native body with tracked arms. Off keeps hands and forearms on supported outfits. Native leg lengths stay unchanged.'],
+ full_body:['Full body','0 shows hands and forearms. 1 uses measured upper-body tracking. 2 also fits Snake’s native on-foot posture to your headset and controllers.'],
+ body_tracking:['Quest 3 body tracking (IOBT)','Use Quest 3 high-fidelity inside-out upper-body tracking (chest, shoulders, elbows) when available. Turn off to compare against standard head-and-controller IK live.'],
  eyepatch:['Eyepatch','Show Snake’s eyepatch and its matte dark translucent first-person patch near the right eye. Off hides both presentations. Applies live after saving and releasing controls.'],
  cinematic_free_move:['Cinematic free movement','Allow spectator movement during noninteractive cinematics. Authored actors stay in place.'],
  rocket_arm_screen:['Rocket Arm screen','Show the live rocket camera on a beveled oval flipped up above the left wrist socket. The world remains visible around it.'],
@@ -241,7 +259,7 @@ for(const side of ['left','right']) {
  for(const [axis,label,description] of [['x','left / right','Positive values move the hand right.'],['y','up / down','Positive values move the hand up.'],['z','forward / back','Positive values move the hand toward you.']]) settingCopy[side+'_hand_'+axis+'_cm']=[hand+': '+label,description+' Held objects and aim move with it.'];
  for(const [axis,label,description] of [['pitch','tilt','Tilt the hand up or down.'],['yaw','angle','Turn the hand left or right.'],['roll','roll','Rotate the hand around the grip.']]) settingCopy[side+'_hand_'+axis+'_degrees']=[hand+': '+label,description+' Held objects and aim rotate with it.'];
 }
-function settingGroup(name){if(/god_mode|cover_assistance|block_firing_near_cover|tracked_weapon_obstruction/.test(name))return 'Combat & cover';if(/full_body|eyepatch|seated_mode|player_height/.test(name))return 'Body & visibility';if(/rocket_arm/.test(name))return 'Rocket Arm';if(/idroid|handheld|menu_quad/.test(name))return 'iDroid & menus';if(/wrist|weapon_hud|hud_mode|enemy_world_markers|enemy_marker_scale_percent/.test(name))return 'Wrist & HUD';if(/binocular|scope/.test(name))return 'Optics';if(/hand_|support_|smoothing|weapon_aim|tracked_weapon|block_firing_near_cover/.test(name))return 'Hands & weapons';return 'Movement & interaction'}
+function settingGroup(name){if(/god_mode|cover_assistance|block_firing_near_cover|tracked_weapon_obstruction/.test(name))return 'Combat & cover';if(/full_body|body_tracking|eyepatch|seated_mode|player_height/.test(name))return 'Body & visibility';if(/rocket_arm/.test(name))return 'Rocket Arm';if(/idroid|handheld|menu_quad/.test(name))return 'iDroid & menus';if(/wrist|weapon_hud|hud_mode|enemy_world_markers|enemy_marker_scale_percent/.test(name))return 'Wrist & HUD';if(/binocular|scope/.test(name))return 'Optics';if(/hand_|support_|smoothing|weapon_aim|tracked_weapon|block_firing_near_cover/.test(name))return 'Hands & weapons';return 'Movement & interaction'}
 function runtimeRows(){const ranges={'theatre.width_cm':[100,3000],'theatre.distance_cm':[100,3000]};return Object.keys(state.runtime).map(name=>{const bool=name==='ui.map_control_prompts'||name==='optics.binocular_native_material'||/enabled$|native_actions$|camera_observer$|experiment$|interactive_cabin$/.test(name);const [min,max]=ranges[name]|| (bool?[0,1]:[undefined,undefined]);return {name,value:state.runtime[name],min,max,default:catalog.runtimeDefaults?.[name]??state.runtime[name]}})}
 function paintSettings(){
  if(!state?.settings){$('settings-grid').innerHTML='<p>Choose your game installation to edit its settings.</p>';return;}
@@ -328,4 +346,30 @@ window.launcherQA={get ready(){return ready},snapshot:()=>({ready,tab,controller
 Object.assign(window.launcherQA,{startTour,seekTour,getTour:()=>tourSteps,fitSnapshot:()=>fit?.snapshot(),fitContext,
  inspectInputs:inputs=>({missing:player.setInputs(inputs),changedTransforms:player.restTransforms.filter(r=>r.node.position.distanceTo(r.position)>1e-8||!r.node.quaternion.equals(r.quaternion)).map(r=>r.node.name)}),
  pickInput:token=>player.onPick(token)});
-await act(async()=>{catalog=await (await fetch('catalog.json')).json();paintTapes();deck=new CassetteDeck($('cassette-canvas'),catalog.lessons,id=>act(()=>openLesson(id)));await refresh(true);if(!state.needsGame){selectedAction='gameplay.reload';fillActions()}ready=true;status(state.needsGame?'Choose your game folder to load its settings.':'Settings loaded.');if(window.__launcherStartPage==='tour')await startTour();else if(['tapes','modes','controls','settings','notes'].includes(window.__launcherStartPage))await selectTab(window.__launcherStartPage);loop()});
+function prepareGuide(){
+ if(catalog.lessons.length){
+  paintTapes();
+  deck=new CassetteDeck($('cassette-canvas'),catalog.lessons,id=>act(()=>openLesson(id)));
+  return;
+ }
+ // Recordings are optional. The interactive guide uses the installed bindings.
+ const panel=document.querySelector('#home .archive-panel');
+ panel.querySelector('.eyebrow').textContent='01 / CONTROLLER GUIDE';
+ panel.querySelector('h1').textContent='Your controls';
+ panel.querySelector('.archive-index').hidden=true;
+ panel.querySelector('.cassette-stage').innerHTML='<img src="assets/field-header.svg" alt="" class="guide-art">';
+ panel.querySelector('.archive-copy p').textContent='Follow your saved buttons, grips and touch controls on the 3D controllers. Change a binding and replay the tour to see it.';
+ panel.querySelector('[data-tab="tapes"]').remove();
+ document.querySelector('nav [data-tab="tapes"]').innerHTML='<i>02</i> Controls tour';
+}
+await act(async()=>{
+ catalog=await (await fetch('catalog.json')).json();
+ prepareGuide();
+ await refresh(true);
+ if(!state.needsGame){selectedAction='gameplay.reload';fillActions()}
+ ready=true;
+ status(state.needsGame?'Choose your game folder to load its settings.':'Settings loaded.');
+ if(window.__launcherStartPage==='tour')await startTour();
+ else if(['tapes','modes','controls','settings','notes'].includes(window.__launcherStartPage))await selectTab(window.__launcherStartPage);
+ loop();
+});

@@ -28,6 +28,15 @@ struct OnFootActions { bool run{},stance{},dive{},pickupCarry{},switchWeapon{}; 
 // Native X means weapon-switch while aiming, so Dive must lower native aim.
 // Native B must stay held for pickup/carry; a timed reload pulse cannot do it.
 void applyOnFootActions(GamepadSample& sample,bool& weaponReady,OnFootActions actions);
+std::array<float,2> crouchedMoveAxis(std::array<float,2> stick) noexcept;
+class FootReleaseStop {
+public:
+    float movementScale(uintptr_t owner,bool eligible,bool moving,uint64_t time,float distance) noexcept;
+private:
+    uintptr_t owner_{};
+    uint64_t lastMove_{},release_{};
+    float carry_{};
+};
 // One horizontal flick turns once. Menus/focus changes require a neutral stick.
 class SnapTurn {
 public:
@@ -84,9 +93,9 @@ enum class TravelMode { unknown,onFoot,horse,vehicle,nativeAction };
 constexpr bool stationaryWeaponAction(uint16_t action) noexcept {return action==0x46||action==0x47;}
 // Retail GetGameObjectIdIsRiddenToLocal: TppWalkerGear2 occupies type 44.
 constexpr bool walkerGearMounted(uint16_t ridden) noexcept {return (ridden>>9)==44;}
-// A standing non-ordinary action (including stationary weapons) owns native
-// aiming. These are the retail PlayerStatus bits, not an emplacement ID.
-TravelMode travelModeFromPlayerStatus(const std::array<uint32_t,5>& flags,uint16_t ridden=65535) noexcept;
+// Some native emplacements keep Snake's crouched posture throughout entry.
+TravelMode travelModeFromPlayerStatus(const std::array<uint32_t,5>& flags,uint16_t ridden=65535,
+                                      uint16_t nativeAction=0) noexcept;
 // A mounted view/turret consumes both native right-stick axes. The on-foot
 // controller rig may suppress those axes because the tracked head owns view
 // motion; menus and native-input mode remain exclusive as usual.
@@ -295,6 +304,8 @@ private:
 GamepadMailbox& gamepadMailbox();
 uint64_t steadyMilliseconds();
 void installGamepadHook();
+void installNativeFootStop();
+void publishNativeFootStopOwner(uintptr_t owner) noexcept;
 void requestLoadingPromptConfirm() noexcept;
 bool consumeLoadingPromptConfirm() noexcept;
 }

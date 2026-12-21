@@ -25,6 +25,7 @@ using ResizeTarget=HRESULT(WINAPI*)(IDXGISwapChain*,const DXGI_MODE_DESC*);
 using CreateSwap=HRESULT(WINAPI*)(IDXGIFactory*,IUnknown*,DXGI_SWAP_CHAIN_DESC*,IDXGISwapChain**);
 Fullscreen originalFullscreen{};ResizeTarget originalTarget{};
 CreateSwap originalCreate{};
+SwapchainCapture gameCapture{};
 using ClientRect=BOOL(WINAPI*)(HWND,LPRECT);
 ClientRect originalClientRect{};
 uintptr_t nativeBegin{},nativeEnd{};
@@ -67,11 +68,21 @@ HRESULT WINAPI target(IDXGISwapChain* swap,const DXGI_MODE_DESC* mode){
     return originalTarget(swap,mode);
 }
 HRESULT WINAPI createSwap(IDXGIFactory* factory,IUnknown* device,DXGI_SWAP_CHAIN_DESC* desc,IDXGISwapChain** swap){
-    if(!desc||!mainWindow(desc->OutputWindow))return originalCreate(factory,device,desc,swap);
-    auto windowed=*desc;windowed.Windowed=TRUE;
-    windowed.BufferDesc.RefreshRate={0,0};windowed.BufferDesc.Scaling=DXGI_MODE_SCALING_UNSPECIFIED;
-    log("Keeping engine-owned render buffer "+std::to_string(windowed.BufferDesc.Width)+"x"+std::to_string(windowed.BufferDesc.Height));
-    return originalCreate(factory,device,&windowed,swap);
+    if(!desc||!gameWindow(desc->OutputWindow))return originalCreate(factory,device,desc,swap);
+    const auto caller=reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const bool engine=nativeBegin&&caller>=nativeBegin&&caller<nativeEnd;
+    if(!engine&&!mainWindow(desc->OutputWindow))return originalCreate(factory,device,desc,swap);
+    auto windowed=*desc;
+    if(mirrorWidth){
+        windowed.Windowed=TRUE;
+        windowed.BufferDesc.RefreshRate={0,0};windowed.BufferDesc.Scaling=DXGI_MODE_SCALING_UNSPECIFIED;
+    }
+    const auto result=originalCreate(factory,device,&windowed,swap);
+    if(SUCCEEDED(result)&&gameCapture.present){
+        if(wrapGameSwapchain(swap,gameCapture))log("Capture attached to the game-created swapchain");
+        else log("Cannot attach capture to the game-created swapchain");
+    }
+    return result;
 }
 RECT mirrorBounds(HWND window){
     RECT bounds{0,0,static_cast<LONG>(mirrorWidth),static_cast<LONG>(mirrorHeight)};
@@ -135,44 +146,69 @@ void hook(void* address,void* replacement,void** original,std::vector<void*>& cr
     created.push_back(address);
     if(MH_QueueEnableHook(address)!=MH_OK)throw std::runtime_error("Cannot queue render-size hook");
 }
-}
-void installRenderSizeHooks(IDXGISwapChain* probe,const std::filesystem::path& configuration){
-    std::array<wchar_t,32768> exe{};GetModuleFileNameW(nullptr,exe.data(),static_cast<DWORD>(exe.size()));
-    const auto path=configuration.empty()?std::filesystem::path(exe.data()).parent_path()/L"mgs5vr-display.ini":configuration;
-    if(GetPrivateProfileIntW(L"display",L"enabled",0,path.c_str())!=1)return;
-    renderWidth=GetPrivateProfileIntW(L"display",L"render_width",0,path.c_str());
-    renderHeight=GetPrivateProfileIntW(L"display",L"render_height",0,path.c_str());
+bool configureDisplay(const std::filesystem::path& path,RenderCanvas canvas){
+    // GZ has no FlexibleWindowed preset. Its first native swap chain provides
+    // the dimensions, even on a fresh installation without a display file.
+    fixedNativeCanvas=canvas==RenderCanvas::fixed;
+    std::error_code error;
+    const bool present=std::filesystem::exists(path,error);
+    if((!fixedNativeCanvas||present||error)&&GetPrivateProfileIntW(L"display",L"enabled",0,path.c_str())!=1){
+        // Adapted from s-ilent's display diagnostics (5487c58).
+        const auto reason=error?"cannot inspect config":present?"expected [display] enabled=1":"config missing";
+        const auto utf8Path=path.u8string();
+        log(std::string("Display adapter inactive (")+reason+"): "+std::string(utf8Path.begin(),utf8Path.end()));
+        return false;
+    }
+    renderWidth=fixedNativeCanvas?0:GetPrivateProfileIntW(L"display",L"render_width",0,path.c_str());
+    renderHeight=fixedNativeCanvas?0:GetPrivateProfileIntW(L"display",L"render_height",0,path.c_str());
     mirrorWidth=GetPrivateProfileIntW(L"display",L"mirror_width",1280,path.c_str());
     mirrorHeight=GetPrivateProfileIntW(L"display",L"mirror_height",720,path.c_str());
-    if(renderWidth<640||renderWidth>8192||renderHeight<360||renderHeight>8192||renderWidth%2||renderHeight%2
+    if((!fixedNativeCanvas&&(renderWidth<640||renderWidth>8192||renderHeight<360||renderHeight>8192||renderWidth%2||renderHeight%2))
         ||mirrorWidth<320||mirrorWidth>1920||mirrorHeight<240||mirrorHeight>1080){
-        renderWidth=renderHeight=mirrorWidth=mirrorHeight=0;log("Invalid display configuration; native display handling retained");return;
+        renderWidth=renderHeight=mirrorWidth=mirrorHeight=0;log("Invalid display configuration; native display handling retained");return false;
     }
     smallMessage=RegisterWindowMessageW(L"MGS5VR.SmallPreview.1");
     canvasMessage=RegisterWindowMessageW(L"MGS5VR.NativeCanvas.1");
+    return true;
+}
+}
+void installRenderSizeHooks(IDXGISwapChain* probe,SwapchainCapture capture){
+    std::array<wchar_t,32768> exe{};GetModuleFileNameW(nullptr,exe.data(),static_cast<DWORD>(exe.size()));
+    const std::filesystem::path executable(exe.data());
+    const bool gz=!_wcsicmp(executable.filename().c_str(),L"MgsGroundZeroes.exe");
+    installRenderSizeHooks(probe,executable.parent_path()/L"mgs5vr-display.ini",
+                           gz?RenderCanvas::fixed:RenderCanvas::flexible,capture);
+}
+void installRenderSizeHooks(IDXGISwapChain* probe,const std::filesystem::path& path,RenderCanvas canvas,
+                            SwapchainCapture capture){
+    const bool display=configureDisplay(path,canvas);
+    if(!display&&!capture.present)return;
     ComPtr<ID3D11Device> device;ComPtr<IDXGIDevice> dxgi;ComPtr<IDXGIAdapter> adapter;ComPtr<IDXGIFactory> factory;
     if(FAILED(probe->GetDevice(IID_PPV_ARGS(&device)))||FAILED(device.As(&dxgi))||FAILED(dxgi->GetAdapter(&adapter))
        )throw std::runtime_error("No DXGI adapter for windowed preview");
     if(FAILED(adapter->GetParent(IID_PPV_ARGS(&factory))))throw std::runtime_error("No DXGI factory for windowed render-size adapter");
     std::vector<void*> created;
     try{
+        std::array<wchar_t,32768> exe{};GetModuleFileNameW(nullptr,exe.data(),static_cast<DWORD>(exe.size()));
         const auto executable=std::filesystem::path(exe.data()).filename();
-        fixedNativeCanvas=!_wcsicmp(executable.c_str(),L"MgsGroundZeroes.exe");
         if(!_wcsicmp(executable.c_str(),L"mgsvtpp.exe")
            ||!_wcsicmp(executable.c_str(),L"MgsGroundZeroes.exe")){
             nativeBegin=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             const auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(nativeBegin);
             const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS*>(nativeBegin+dos->e_lfanew);
             nativeEnd=nativeBegin+nt->OptionalHeader.SizeOfImage;
-            hook(reinterpret_cast<void*>(&GetClientRect),reinterpret_cast<void*>(&clientRect),reinterpret_cast<void**>(&originalClientRect),created);
+            if(display)hook(reinterpret_cast<void*>(&GetClientRect),reinterpret_cast<void*>(&clientRect),reinterpret_cast<void**>(&originalClientRect),created);
         }
+        gameCapture=capture;
         auto** v=*reinterpret_cast<void***>(factory.Get());hook(v[10],reinterpret_cast<void*>(&createSwap),reinterpret_cast<void**>(&originalCreate),created);
-        v=*reinterpret_cast<void***>(probe);
-        hook(v[10],reinterpret_cast<void*>(&fullscreen),reinterpret_cast<void**>(&originalFullscreen),created);
-        hook(v[14],reinterpret_cast<void*>(&target),reinterpret_cast<void**>(&originalTarget),created);
+        if(display){
+            v=*reinterpret_cast<void***>(probe);
+            hook(v[10],reinterpret_cast<void*>(&fullscreen),reinterpret_cast<void**>(&originalFullscreen),created);
+            hook(v[14],reinterpret_cast<void*>(&target),reinterpret_cast<void**>(&originalTarget),created);
+        }
         if(MH_ApplyQueued()!=MH_OK)throw std::runtime_error("Cannot enable render-size hooks");
     }catch(...){for(auto address:created){MH_DisableHook(address);MH_RemoveHook(address);}renderWidth=renderHeight=mirrorWidth=mirrorHeight=0;throw;}
-    log("Independent windowed display requested: native "+std::to_string(renderWidth)+"x"+std::to_string(renderHeight)
+    if(display)log("Independent windowed display requested: native "+(fixedNativeCanvas?std::string("engine size"):std::to_string(renderWidth)+"x"+std::to_string(renderHeight))
         +", PC preview "+std::to_string(mirrorWidth)+"x"+std::to_string(mirrorHeight));
 }
 void observeRenderWindow(IDXGISwapChain* swap){

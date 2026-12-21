@@ -3,8 +3,18 @@
 #include <cstdlib>
 #include <iostream>
 using namespace mgs5vr;
+void simulateFieldGear();
+void simulateReloads(const char* directory);
+void checkSidearmFit(const char* file);
+void checkHolsters(const char* directory);
+void checkSupportHandles(const char* directory);
 void require(bool value,const char* message){if(!value){std::cerr<<message<<'\n';std::exit(1);}}
-int main(){
+int main(int argc,char** argv){
+    simulateFieldGear();
+    if(argc>=2)checkSidearmFit(argv[1]);
+    checkHolsters(argc>2?argv[2]:nullptr);
+    checkSupportHandles(argc>2?argv[2]:nullptr);
+    simulateReloads(argc>2?argv[2]:nullptr);
     for(const uint64_t delay:{0ull,500ull,999ull,1000ull,1001ull}){
         GearContact contact;
         require(contact.update(1,true,true,true,false,100).pulse,"touch must pulse");

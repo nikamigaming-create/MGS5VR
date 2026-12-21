@@ -1,7 +1,6 @@
 #pragma once
 
-#include "room_bounds.hpp"
-#include "input_bridge.hpp"
+#include "head_camera.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -39,8 +38,8 @@ private:
 };
 
 struct CabinWalkState {
-    Vec3 offset{};
-    Vec3 position{};
+    Vec3 offset{};   // Accepted stick travel, independent of physical head contact.
+    Vec3 position{}; // Last collision-resolved eye in world space.
     uint64_t lastUpdateMs{};
     uint64_t sceneGeneration{};
     Pose lastBase{};
@@ -84,6 +83,7 @@ Vec3 advanceCabinWalk(CabinWalkState& state,Vec3 basePosition,Quat heading,
     float metersPerSecond=.85f,bool menuOpen=false,bool movingBase=false,
     std::optional<Pose> transportFrame=std::nullopt) {
     if(!valid(Pose{heading,basePosition})||!sceneGeneration
+       ||(movingBase&&transportFrame&&!valid(*transportFrame))
        ||!std::isfinite(metersPerSecond)||metersPerSecond<0){
         state={};
         return basePosition;
@@ -106,8 +106,10 @@ Vec3 advanceCabinWalk(CabinWalkState& state,Vec3 basePosition,Quat heading,
                 state.offset={};state.position=basePosition;
             }else{
                 const auto turn=compose(Pose{currentBase.orientation,{}},inverse(Pose{state.lastBase.orientation,{}})).orientation;
+                // Transport the last accepted eye independently. Starting a
+                // sweep at the new eye would skip every physical lean.
+                state.position=currentBase.position+rotate(turn,state.position-state.lastBase.position);
                 state.offset=rotate(turn,state.offset);
-                state.position=basePosition+state.offset;
             }
         }
         state.lastBase=currentBase;state.baseTracked=true;
@@ -117,7 +119,13 @@ Vec3 advanceCabinWalk(CabinWalkState& state,Vec3 basePosition,Quat heading,
     // menu-stick input as movement. Refresh time so closing cannot catch up.
     if(menuOpen){
         state.lastUpdateMs=nowMs;
-        return basePosition;
+        const auto travel=basePosition-state.position;
+        if(dot(travel,travel)>=1e-8f){
+            const auto accepted=resolve(state.position,basePosition);
+            if(!accepted||!valid(Pose{{},*accepted}))return state.position;
+            state.position=*accepted;
+        }
+        return state.position;
     }
     float dt=0;
     if(nowMs>state.lastUpdateMs)
@@ -135,20 +143,48 @@ Vec3 advanceCabinWalk(CabinWalkState& state,Vec3 basePosition,Quat heading,
         y=y/magnitude*gain;
     }else x=y=0;
 
+    // Resolve tracked motion even with a neutral stick or a vertical gaze.
+    // A clipped lean must not become a permanent shift in the walk origin
+    // when the player physically returns to center.
+    const auto eye=basePosition+state.offset;
+    const auto travel=eye-state.position;
+    if(dot(travel,travel)>=1e-8f){
+        const auto accepted=resolve(state.position,eye);
+        if(!accepted||!valid(Pose{{},*accepted}))return state.position;
+        state.position=*accepted;
+    }
+    if(gain<=0||dt<=0||metersPerSecond<=0)return state.position;
     const auto forward=rotate(heading,{0,0,1});
     const float horizontalLength=std::hypot(forward.x,forward.z);
-    if(!std::isfinite(horizontalLength)||horizontalLength<.001f)
-        return basePosition+state.offset;
+    if(!std::isfinite(horizontalLength)||horizontalLength<.001f)return state.position;
     const float yaw=std::atan2(forward.x,forward.z);
     const Quat yawOnly{0,std::sin(yaw*.5f),0,std::cos(yaw*.5f)};
     // FOX camera space faces +Z with right along -X. Matching only forward
     // makes the sideways stick run opposite the user's hand.
     const auto step=rotate(yawOnly,{-x,0,y})*(metersPerSecond*dt);
-    const auto target=basePosition+state.offset+step;
-    if(const auto constrained=resolve(state.position,target);constrained&&valid(Pose{{},*constrained}))
+    const auto target=state.position+step;
+    if(const auto constrained=resolve(state.position,target);constrained&&valid(Pose{{},*constrained})){
+        state.offset=state.offset+(*constrained-state.position);
         state.position=*constrained;
-    state.offset=state.position-basePosition;
+    }
     return state.position;
+}
+
+// The tracked view for a live handset starts at the same room or passenger
+// origin as gameplay. Menu focus owns the stick only. A paused panel already
+// contains the walked position and must not receive a second offset.
+template<class Resolve>
+void advanceCabinView(CabinWalkState& walk,HeadCameraSample& frame,uint64_t now,Resolve resolve) {
+    const auto& c=frame.controllers;
+    if(c.cabinTransit&&!frame.cabinBaseTracked){
+        walk.lastUpdateMs=now;
+        return;
+    }
+    const auto axis=frame.menuOpen&&!c.handheldMenuFree?std::array<float,2>{}:c.cabinMove;
+    const auto sceneGen=frame.cabinSceneGeneration?frame.cabinSceneGeneration:frame.activation;
+    frame.nativePose.position=advanceCabinWalk(walk,frame.nativePose.position,frame.nativePose.orientation,
+        axis,now,sceneGen,resolve,.85f,frame.menuOpen&&!frame.cabinBaseTracked,
+        c.cabinTransit,c.cabinTransit?std::optional<Pose>{frame.cabinBasePose}:std::nullopt);
 }
 
 } // namespace mgs5vr

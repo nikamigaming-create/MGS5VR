@@ -37,15 +37,18 @@ sealed class FieldTerminal : Form {
     }
     static string Option(string[] args,string key) { int i=Array.IndexOf(args,key);return i>=0&&i+1<args.Length?args[i+1]:null; }
     string FindGame() {
-        string saved=Registry.GetValue(@"HKEY_CURRENT_USER\Software\Nikami\MGS5VR\Launcher","TppExe","") as string;
-        if(File.Exists(saved))return saved;
+        foreach(string key in new[]{"LastGameExe","TppExe","GzExe"}) {
+            string saved=Registry.GetValue(@"HKEY_CURRENT_USER\Software\Nikami\MGS5VR\Launcher",key,"") as string;
+            if(File.Exists(saved))return saved;
+        }
         var roots=new List<string>();
         string steam=Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam","SteamPath","") as string;
         if(!String.IsNullOrEmpty(steam)) {
             roots.Add(steam);string vdf=Path.Combine(steam,"steamapps","libraryfolders.vdf");
             if(File.Exists(vdf))foreach(Match m in Regex.Matches(File.ReadAllText(vdf),"\"path\"\\s+\"([^\"]+)\""))roots.Add(m.Groups[1].Value.Replace(@"\\",@"\"));
         }
-        return roots.Select(r=>Path.Combine(r,"steamapps","common","MGS_TPP","mgsvtpp.exe")).FirstOrDefault(File.Exists) ?? "";
+        return roots.Select(r=>Path.Combine(r,"steamapps","common","MGS_TPP","mgsvtpp.exe")).FirstOrDefault(File.Exists)
+            ?? roots.Select(r=>Path.Combine(r,"steamapps","common","Metal Gear Solid Ground Zeroes","MgsGroundZeroes.exe")).FirstOrDefault(File.Exists) ?? "";
     }
     async Task Initialize() {
         try {
@@ -104,7 +107,12 @@ sealed class FieldTerminal : Form {
             else if(method=="chooseGame") {
                 if(smoke!=null)throw new Exception("File selection disabled during test.");
                 using(var dialog=new OpenFileDialog {Title="Select Metal Gear Solid V",Filter="MGSV executable|mgsvtpp.exe;MgsGroundZeroes.exe",CheckFileExists=true}) {
-                    if(dialog.ShowDialog(this)==DialogResult.OK){game=dialog.FileName;Registry.SetValue(@"HKEY_CURRENT_USER\Software\Nikami\MGS5VR\Launcher",Path.GetFileName(game).Equals("mgsvtpp.exe",StringComparison.OrdinalIgnoreCase)?"TppExe":"GzExe",game);}
+                    if(dialog.ShowDialog(this)==DialogResult.OK){
+                        game=dialog.FileName;
+                        const string key=@"HKEY_CURRENT_USER\Software\Nikami\MGS5VR\Launcher";
+                        Registry.SetValue(key,Path.GetFileName(game).Equals("mgsvtpp.exe",StringComparison.OrdinalIgnoreCase)?"TppExe":"GzExe",game);
+                        Registry.SetValue(key,"LastGameExe",game);
+                    }
                 }
                 result=await Settings("load",new Dictionary<string,object>());
             } else if(method=="launch") {
@@ -122,8 +130,8 @@ sealed class FieldTerminal : Form {
                 if(runtime=="meta") {
                     string manifest=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),@"Oculus\Support\oculus-runtime\oculus_openxr_64.json");
                     if(!File.Exists(manifest))throw new Exception("Quest Link runtime not found. Install or repair Meta Quest Link first.");
-                    result=await Script("launch-headset.ps1","-GameDir",Path.GetDirectoryName(game),"-RuntimeManifest",manifest);
-                } else if(runtime=="active")result=await Script("launch-headset.ps1","-GameDir",Path.GetDirectoryName(game));
+                    result=await Script("launch-headset.ps1","-GameExe",game,"-RuntimeManifest",manifest);
+                } else if(runtime=="active")result=await Script("launch-headset.ps1","-GameExe",game);
                 else throw new Exception("Choose a supported headset runtime.");
             } else if(method=="install") {
                 if(smoke!=null||Running())throw new Exception("Close the game before installing or updating.");

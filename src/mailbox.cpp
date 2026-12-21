@@ -251,7 +251,8 @@ void TextureConsumer::poll() {
     }catch(...){channel_->retired.store(true,std::memory_order_release);throw;}
     reportFlow(false,flow);
 }
-bool TextureConsumer::consume(const std::shared_ptr<TextureChannel>& channel) {
+bool TextureConsumer::consume(const std::shared_ptr<TextureChannel>& channel,
+                              std::optional<uint64_t> stereoNowMs) {
     if(channel_&&channel_->retired.load(std::memory_order_acquire))reset();
     if(!channel)return false;
     if(channel->retired.load(std::memory_order_acquire)){if(channel_==channel)reset();return false;}
@@ -276,6 +277,12 @@ bool TextureConsumer::consume(const std::shared_ptr<TextureChannel>& channel) {
                 checkHr(device_->CreateQuery(&query,&slot.complete),"Create consumer completion query");}
         }
         auto desc=channel->desc;desc.MiscFlags=0;
+        // The stereo cache holds display-encoded bytes. A compatible typed
+        // SRV lets the XR resampler filter each slice in linear light directly.
+        if(desc.ArraySize==2){
+            if(desc.Format==DXGI_FORMAT_B8G8R8A8_UNORM)desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+            if(desc.Format==DXGI_FORMAT_R8G8B8A8_UNORM)desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        }
         checkHr(device_->CreateTexture2D(&desc,nullptr,&cached_),"Create consumer cache");
         }catch(...){reset();throw;}
     }
@@ -314,13 +321,19 @@ bool TextureConsumer::consume(const std::shared_ptr<TextureChannel>& channel) {
                 transfer[0]+=elapsed(acquiring,CaptureClock::now());++flow.timeouts;
                 slot.state.store(TextureSlotState::ready,std::memory_order_release);continue;}
             KeyRelease release(*channel,slot,slots_[n].mutex.Get(),0,context_.Get(),elapsed(acquiring,CaptureClock::now()));
-            if(n==newest){
+            // A pair can expire while waiting for the producer GPU. Drain its
+            // keyed release and completion as usual, keeping both the last
+            // cache and its poses intact. XR still checks the live camera
+            // activation and age again before admitting any uploaded eyes.
+            const bool copy=n==newest&&(!stereoNowMs||channel->desc.ArraySize!=2
+                ||transferableEyePair(slot.eyes,*stereoNowMs));
+            if(copy){
                 context_->CopyResource(cached_.Get(),slots_[n].shared.Get());
                 checkHr(device_->GetDeviceRemovedReason(),"Consumer device health");
             }
             const auto sample=release.finish(completion_,slots_[n].complete.Get(),slots_[n].marker);submitted=true;
             for(size_t i=0;i<sample.size();++i)transfer[i]+=sample[i];
-            if(n==newest){
+            if(copy){
                 // The cache copy and subsequent XR use share this immediate
                 // command stream. Publish its matching metadata together now;
                 // the query gates shared-slot reuse, not cache pixel identity.

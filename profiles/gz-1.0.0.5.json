@@ -11,12 +11,19 @@
     "openxr_theatre_bootstrap": true,
     "native_stereo_adapter": true,
     "native_stereo_experimental": true,
-    "tracked_player_rig": false,
-    "wrist_ui_adapter": false,
-    "native_weapon_aim_adapter": false,
+    "tracked_player_rig": true,
+    "wrist_ui_adapter": true,
+    "native_weapon_aim_adapter": true,
     "runtime_exercised": true,
     "all_equipment_sim_verified": false,
     "physical_headset_verified": false
   },
-  "notes": "Independent GZ native contracts provide first-person stereo, tracked arms, muzzle-based firing, spatial Pause, left-hand iDroid, body-off forearms, left forearm ammo HUD, native foot-state mapping, physical binocular carry/lens/zoom/support and native character acquisition/mark/clear. Current-player input ownership is independent of camera cadence. Broader capabilities remain incomplete: intel/radio, terrain waypoints, configurable native marker/glow policy, complete travel/equipment/body fitting and moving interaction coverage. GZ owned binocular import currently uses a private local helper; native material shader is not ported. Never use TPP native offsets for this executable. This is not a completed native VR port."
+  "notes": "Ground Zeroes uses independent first-person, hand, weapon, iDroid, wrist HUD and physical binocular adapters. Native character acquisition, mark, clear and radio intel have scoped simulator observations. Setup imports the model and four maps from owned archives. Terrain waypoints, material effects, equipment, vehicles, mission progression and physical acceptance remain open.",
+  "owned_optics": {
+    "retail-assets/Assets/tpp/item/bin/Scenes/bin0_main0_def.fmdl": "d559b632cf3255fc45d62289d712eed6e02ba8cb6db0a8fc8e0c96fb526c5f19",
+    "retail-assets/Assets/tpp/item/bin/Pictures/bin0_main0_def_c00_bsm.dds": "7cb40d536f37faa66d8153ef04afe6a23331d5bce45908dc7aa3f63558f566b3",
+    "retail-assets/Assets/tpp/item/bin/Pictures/bin0_main0_def_nrm.dds": "285c9a61b02b5798e79a5013b49ce3344b1f196ae2a56814ab7db6bfb9028eb4",
+    "retail-assets/Assets/tpp/item/bin/Pictures/bin0_main0_def_srm.dds": "20f1d6b3c6e13c149a79fc3526a524f442fc3457bceaa5ce775579bd0d43b61d",
+    "retail-assets/Assets/tpp/item/bin/Pictures/bin0_main0_def_mtm.dds": "88c9679a783ece860f6182d4444b0ad07b59771be2d1b0eedab166e4f18b3e13"
+  }
 }

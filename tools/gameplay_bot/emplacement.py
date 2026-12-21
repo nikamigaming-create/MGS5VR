@@ -1,4 +1,4 @@
-"""Use one authored mortar after verified native guard incapacitation."""
+"""Approach and exercise one authored stationary weapon through its native mount state."""
 import json
 import math
 import time
@@ -84,13 +84,18 @@ def check_guards(live, script, camp, point, *, diagnostic_active_camp=False):
 
 
 def mount_identity(native, policy):
-    vehicle=native.get('player_vehicle_id');ridden=native.get('player_ridden_game_object_id')
-    kind=native.get('player_ridden_game_object_type')
-    if type(ridden) is int and ridden==policy['id'] and type(kind) is int and kind==policy['type']:
-        if type(vehicle) is int and vehicle not in (65535,policy['id']):return None
+    vehicle = native.get('player_vehicle_id')
+    ridden = native.get('player_ridden_game_object_id')
+    kind = native.get('player_ridden_game_object_type')
+    expected = policy['id']
+    for observed in (vehicle, ridden):
+        if type(observed) is int and observed not in (65535, expected):
+            return None
+    if type(ridden) is int and ridden == expected and type(kind) is int:
+        if kind != policy['type']:
+            return None
         return 'player_ridden_game_object_id'
-    if type(vehicle) is int and vehicle==policy['id']:
-        if type(ridden) is int and ridden not in (65535,policy['id']):return None
+    if type(vehicle) is int and vehicle == expected:
         return 'player_vehicle_id'
     return None
 
@@ -144,13 +149,16 @@ def use_emplacement(live, nav, *, policy, camp, enemy_script, output, max_second
     try:
         if policy['type'] not in (81,82) or policy['map_identity']!=nav.identity:
             raise BotFault('This selected case requires a reviewed native emplacement and map')
+        kind = 'mortar' if policy['type'] == 81 else 'machine_gun'
+        result['emplacement_kind'] = kind
         with preserved_tracking_poses(live):
             live.release();state,anchor=admit(live)
             if minimum_life is None:minimum_life=state['native']['player_life']
             if type(minimum_life) not in (int,float) or not math.isfinite(minimum_life) or minimum_life<=0:
                 raise BotFault('Emplacement health boundary requires a positive native baseline')
             require_unburdened_field(state,minimum_life)
-            fixture(live,policy)
+            policy = bind_fixture(live, policy)
+            result['policy'] = policy
             result['guards_before']=check_guards(live,enemy_script,camp,_position(state),diagnostic_active_camp=diagnostic_active_camp)
             route_output=output/'approach';route_output.mkdir()
             route=navigate(live,nav,policy['goal'],output=route_output,
@@ -179,7 +187,7 @@ def use_emplacement(live, nav, *, policy, camp, enemy_script, output, max_second
             result['mount_posture']=mount_posture
             result['mount_observer_before']={key:result['before_mount']['native'].get(key) for key in
                 ('player_vehicle_id','player_ridden_game_object_id','player_ridden_game_object_type')}
-            result['mount_captures']=live.capture('mortar-interaction-distance')
+            result['mount_captures']=live.capture(f'{kind}-interaction-distance')
             fixture(live,policy)
             state,_=admit(live,anchor)
             require_unburdened_field(state,minimum_life)
@@ -197,11 +205,12 @@ def use_emplacement(live, nav, *, policy, camp, enemy_script, output, max_second
                 if mount_identity(state['native'],policy):break
                 if state['native']['player_life']<=0:raise BotFault('Player died before mortar mounting')
                 time.sleep(.04)
-            else:raise BotFault('One interaction did not mount the exact native mortar; no ambiguous replay')
+            else:
+                raise BotFault(f"Interaction sent to {policy['key']}. The game did not publish its ID in either mount field.")
             state,_=mounted_state(live,policy);fixture(live,policy)
             mount_field=mount_identity(state['native'],policy)
             result['mount_identity_source']=mount_field
-            result['mounted']=state;result['mounted_captures']=live.capture('native-mortar-mounted')
+            result['mounted']=state;result['mounted_captures']=live.capture(f'native-{kind}-mounted')
             # Physical sampling and native packets are evidence separate from
             # actual barrel motion. Each isolated pulse expires independently.
             for axis,sign in (('X',1),('X',-1),('Y',1),('Y',-1)):
@@ -221,7 +230,7 @@ def use_emplacement(live, nav, *, policy, camp, enemy_script, output, max_second
                 finally:live.release()
                 after,_=mounted_state(live,policy)
                 result['axes'].append({'axis':axis,'sign':sign,'before':before,'after':after,'samples':samples,
-                    'captures':live.capture('mortar-'+axis.lower()+('plus' if sign>0 else 'minus'))})
+                    'captures':live.capture(kind+'-'+axis.lower()+('plus' if sign>0 else 'minus'))})
                 atomic_json(output/'progress.json',result)
                 if max_seconds and time.monotonic()-started>=max_seconds:raise BotFault('Mortar case reached its selected deadline')
             mounted_state(live,policy)
@@ -229,8 +238,8 @@ def use_emplacement(live, nav, *, policy, camp, enemy_script, output, max_second
             result['fire']=live.execute({'op':'action','name':'gameplay.fire_or_cqc','seconds':.12,
                 'native_before':{'mission':policy['mission'],'location':policy['location'],mount_field:policy['id']},
                 'while_held':{'native.'+mount_field:policy['id'],'native.status_GUN_FIRE':True},
-                'capture_while_held':'mortar-native-fire'})
-            result['fire_captures']=live.capture('mortar-after-native-fire')
+                'capture_while_held':f'{kind}-native-fire'})
+            result['fire_captures']=live.capture(f'{kind}-after-native-fire')
             mounted_state(live,policy)
             live.execute({'op':'action','name':'gameplay.interact','seconds':.30,
                 'native_before':{'mission':policy['mission'],'location':policy['location'],mount_field:policy['id']}})
@@ -241,13 +250,13 @@ def use_emplacement(live, nav, *, policy, camp, enemy_script, output, max_second
                 if native.get('player_vehicle_id')==65535 and native.get(mount_field)==65535:break
                 time.sleep(.04)
             else:raise BotFault('Mortar dismount did not return native on-foot ownership')
-            result['after']=state;result['after_captures']=live.capture('mortar-dismounted')
-            result['status']='observed_native_mortar_mount_fire_dismount'
+            result['after']=state;result['after_captures']=live.capture(f'{kind}-dismounted')
+            result['status']=f'observed_native_{kind}_mount_fire_dismount'
     except Exception as error:
         result['status']='failed';result['error']=str(error)
         try:
             live.release();result['failure_state']=live.observe(native=True)
-            result['failure_captures']=live.capture('mortar-failed-released')
+            result['failure_captures']=live.capture('emplacement-failed-released')
         except Exception as cleanup:result['cleanup_error']=str(cleanup)
     finally:
         live.release();result['seconds']=time.monotonic()-started

@@ -1,5 +1,25 @@
 # Weapon fit coverage
 
+## December 21 reload and holster coverage
+
+The local gun table and the equipment worklist below have different
+identities. Of 400 gun rows, 358 resolve to fitted receiver and feed
+combinations and 22 to standalone launcher carriers with fitted barrels.
+Three HG11 water pistol entries have a 20-unit charge, no reserve or
+detachable feed and no cycling part. Seventeen special, prologue or
+nonstandard rows lack a verified live assembly path. Keep native controls
+for unsupported, ambiguous and restricted equipment. The live resolver
+also requires the active custom slot and exact parts. The table count
+does not establish which guns the player can equip.
+
+The local C++ sweep covered 115 combinations, 60 feed-compatible receivers
+and 70 ammunition models, including hinge, cylinder, tube and bolt travel.
+It also checked the 125 mm exit path on 25 sidearm models. Live TPP
+evidence for this batch covers AR01, SR00 and HG10. Sight, aim, lighting,
+impact and physical headset checks for the full roster remain open.
+
+## Equipment worklist
+
 The release objective covers every player weapon and physical optic. A common
 rig calculation or a pass on the current loadout does not certify that arsenal.
 
@@ -47,6 +67,7 @@ weapon-transition coverage remain open. All other definitions keep their
 existing unrun status.
 
 Use `tools/workspace.py bot` with effective personal bindings for bounded
-inspections, retain reviewed runs with `tools/workspace.py pin`, and record the
-DLL and both INI hashes with any accepted result. Keep the fixed `play/` tree;
-do not create a local distribution folder for each weapon.
+inspections. Record the DLL and both INI hashes with any accepted result.
+The historical paths above identify prior checks. Reproduce retired
+captures before relying on them. Clean scratch after inspection and keep
+the fixed `play/` tree.

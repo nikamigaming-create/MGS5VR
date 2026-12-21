@@ -16,6 +16,26 @@ def _pose(position, orientation, *, local_head=False):
     return {"position": list(position), "orientation": list(orientation)}
 
 
+def set_controller_pose(live, step):
+    hand = step["hand"]
+    if hand not in ("left", "right"):
+        raise BotFault("Invalid hand pose")
+    grip = _pose(step["position"], step["orientation"])
+    aim = _pose(step.get("aim_position", grip["position"]), step.get("aim_orientation", grip["orientation"]))
+    duration = step.get("duration_seconds",0.)
+    if type(duration) not in (int,float) or not 0 <= duration <= 3:
+        raise BotFault("Controller reach duration must be between zero and three seconds")
+    for kind, pose in (("grip", grip), ("aim", aim)):
+        args={"hand": hand, "pose_type": kind, "base_space": "view", **pose}
+        if duration:args["duration_seconds"]=duration
+        live.call("set_controller_pose",args)
+    if duration:time.sleep(duration)
+    live.events.emit("controller_pose_set", hand=hand, base_space="view", **grip,
+                     aim_position=aim["position"], aim_orientation=aim["orientation"])
+    if live.pose_recording:
+        live.pose_snapshot("pose-after")
+
+
 def _read(live, tool, arguments, *, local_head=False):
     result = live.text_result(live.call(tool, arguments))
     flags, pose = result.get("flags", {}), result.get("pose", {})

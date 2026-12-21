@@ -24,7 +24,7 @@ def inverse_pose(pose):
     return {'position':rotate(q,[-p for p in pose['position']]),'orientation':q}
 
 
-def workbench(live, timeout=90., film=False, on_ready=None, source_film=False):
+def workbench(live, timeout=90., film=False, on_ready=None, source_film=False, cassette_closeup=False, camera_chapter=False):
     state=wait_for_continue_rack(live,advance_startup(live,timeout=timeout))
     ready_until=time.monotonic()+30.
     while not (state.get('opening_focus',{}).get('ready')
@@ -96,35 +96,54 @@ def workbench(live, timeout=90., film=False, on_ready=None, source_film=False):
             time.sleep(.04)
         raise BotFault('Workbench did not observe '+label)
     def move(hand, target, seconds=.40):
-        if movie:seconds=max(seconds,.70)
-        if source_film:seconds=max(seconds,1.0)
         before=_controller_pose(live,hand,'grip','local');began=time.monotonic()
-        steps=12 if source_film else 6
-        for n in range(1,steps+1):
-            fraction=n/steps
-            if source_film:fraction=fraction*fraction*(3-2*fraction)
-            pose=_blend(before,target,fraction)
+        if source_film and cassette_closeup:
+            distance=math.dist(before['position'],target['position'])
+            agreement=abs(sum(a*b for a,b in zip(before['orientation'],target['orientation'])))
+            seconds=min(.95,max(.20,.14+distance*1.24,.12+.49*(1.-agreement)))
+        elif movie:seconds=max(seconds,1.0 if source_film else .70)
+        steps=6
+        fraction=0.
+        while fraction<1.:
+            fraction=min(1.,max(.001,(time.monotonic()-began)/seconds)) if source_film else min(1.,fraction+1/steps)
+            blend=fraction**3*(10.+fraction*(-15.+6.*fraction)) if source_film else fraction
+            pose=_blend(before,target,blend)
             for kind,value in (('grip',pose),('aim',compose(pose,aim_from_grip[hand]))):
                 live.call('set_controller_pose',{'hand':hand,'pose_type':kind,'base_space':'local',**value})
-            time.sleep(max(0.,began+seconds*n/steps-time.monotonic()))
+            if fraction<1.:time.sleep(.012 if source_film else seconds/steps)
     def aim_at(hand,target,seconds=.40):
         move(hand,compose(target,inverse_pose(aim_from_grip[hand])),seconds)
-    def approach(target,offset=(0.,.65,.32)):
+    def approach(target,offset=None):
         # Move the observer into ordinary arm reach before touching native
         # furniture. This is tracked room motion, never a two-meter arm.
-        if source_film and offset==(0.,.65,.32):offset=(0.,.27,.42)
+        if offset is None:
+            # The case is under the right wall. A fixed LOCAL +Z approach
+            # repeatedly drove the tracked head through that wall as the
+            # native sweep clipped the eye and shifted the tracking origin.
+            # Stand on the aisle side in the actual cabin's current basis.
+            space=studio()['room']
+            x=compose(inverse_pose(space),target)['position'][0]
+            offset=rotate(space['orientation'],[min(.0,.46-x),.32 if source_film else .48,.35])
         before=live.text_result(live.call('get_head_pose',{'base_space':'local'}))['pose']
         position=[a+b for a,b in zip(target['position'],offset)]
         end={'position':position,'orientation':pointing([a-b for a,b in zip(target['position'],position)])}
         delta=[a-b for a,b in zip(position,before['position'])]
         hands={hand:_controller_pose(live,hand,'grip','local') for hand in ('left','right')}
+        def torso(pose):
+            forward=rotate(pose['orientation'],[0.,0.,-1.])
+            return {'position':pose['position'],'orientation':pointing([forward[0],0.,forward[2]])}
+        if source_film:
+            base=torso(before)
+            relative={hand:compose(inverse_pose(base),p) for hand,p in hands.items()}
+            destination=torso(end)
         steps=20 if source_film else 8
         for n in range(1,steps+1):
             fraction=n/steps
             if source_film:fraction=fraction*fraction*(3-2*fraction)
             live.call('set_head_pose',{'base_space':'local',**_blend(before,end,fraction)})
             for hand,original in hands.items():
-                pose={**original,'position':[a+b*fraction for a,b in zip(original['position'],delta)]}
+                pose=(compose(_blend(base,destination,fraction),relative[hand]) if source_film else
+                      {**original,'position':[a+b*fraction for a,b in zip(original['position'],delta)]})
                 for kind,value in (('grip',pose),('aim',compose(pose,aim_from_grip[hand]))):
                     live.call('set_controller_pose',{'hand':hand,'pose_type':kind,'base_space':'local',**value})
             time.sleep(.06 if source_film else .04)
@@ -135,19 +154,25 @@ def workbench(live, timeout=90., film=False, on_ready=None, source_film=False):
         forward=rotate(head['orientation'],[0.,0.,-1.])
         yaw=math.atan2(-forward[0],-forward[2])
         upright={**head,'orientation':[0.,math.sin(yaw/2),0.,math.cos(yaw/2)]}
-        pose=shifted(upright,[-.24 if hand=='left' else .24,-.48,-.25])
-        pose['orientation']=mul(pose['orientation'],[.5,0.,0.,.8660254])
+        if not source_film:
+            pose=shifted(upright,[-.24 if hand=='left' else .24,-.48,-.25])
+            pose['orientation']=mul(pose['orientation'],[.5,0.,0.,.8660254])
+            move(hand,pose,.25)
+            return
+        pose=shifted(upright,[-.23 if hand=='left' else .23,-.45,-.13])
+        # Calibrate against the simulator's measured aim-to-grip orientation.
+        # Pitching a grip as if it were an aim ray bends the virtual wrist.
+        aim=mul(upright['orientation'],[-.16,0.,0.,.987117])
+        pose['orientation']=mul(aim,inverse(aim_from_grip[hand]['orientation']))
         move(hand,pose,.25)
     def paper_grip(hand,body,photo=False):
-        # Carry the acquired paper by its actual contact, including the native
-        # pinch orientation; a controller pose is not the paper's face pose.
+        # Measure the current sheet relative to its input grip. The rendered
+        # palm now has a separate corner pinch, like the camera side handle.
         rendered=observe()['rendered'];current=rendered['studio']
         paper=next(p for p in current['papers'] if p['hand']==(1 if hand=='right' else 0))
         pose=paper['field_pose'] if paper['field'] else compose(current['room'],paper['pose'])
-        tracking_from_native=compose(rendered['head_pose'],compose(
-            {'position':[0.,0.,0.],'orientation':[0.,1.,0.,0.]},inverse_pose(rendered['native_pose'])))
-        palm=compose(tracking_from_native,rendered[hand+'_palm'])
-        attachment=compose(inverse_pose(palm),pose)
+        grip=_controller_pose(live,hand,'grip','local')
+        attachment=compose(inverse_pose(grip),pose)
         return compose(body,inverse_pose(attachment))
     def hold(*channels):
         live.input([{'hand':hand,'component':component,'value':1.} for hand,component in channels],.1,lease_seconds=5.)
@@ -160,9 +185,20 @@ def workbench(live, timeout=90., film=False, on_ready=None, source_film=False):
         grip=_controller_pose(live,hand,'grip','local')
         attachment=compose(inverse_pose(grip),current['camera'])
         target=compose(current['room'],current['board'])['position']
-        camera=shifted(head,[.13 if hand=='right' else -.13,-.10,-.38])
+        camera=shifted(head,[.085 if hand=='right' else -.085,-.078,-.32])
         camera['orientation']=pointing([b-a for a,b in zip(camera['position'],target)])
         return compose(camera,inverse_pose(attachment))
+    def return_camera(hand):
+        # The two side grips are a palm-width off centre. Returning the
+        # controller to the body centre parks the camera on the tape deck.
+        current=studio()
+        if current['camera_hand']!=(1 if hand=='right' else 0):
+            raise BotFault('Camera grip was lost before the return')
+        grip=_controller_pose(live,hand,'grip','local')
+        target=compose(current['room'],current['camera_home'])
+        correction=compose(inverse_pose(current['camera']),grip)
+        move(hand,compose(target,correction))
+        time.sleep(.15)
     def marker_grip(body):
         rendered=observe()['rendered'];current=rendered['studio']
         side='right' if current['marker_hand']==1 else 'left'
@@ -191,7 +227,7 @@ def workbench(live, timeout=90., film=False, on_ready=None, source_film=False):
         else:raise BotFault('The submitted head pose did not settle before '+label)
         if movie:
             movie.mark(label);time.sleep(1.25)
-            if source_film:captures.extend(live.capture(label,static_grips=True))
+            if source_film and not live.held:captures.extend(live.capture(label,static_grips=True))
         else:captures.extend(live.capture(label,static_grips=True))
     anchor_deadline=time.monotonic()+5.
     while 'opening_position' not in state or 'opening_orientation' not in state:
@@ -201,7 +237,10 @@ def workbench(live, timeout=90., film=False, on_ready=None, source_film=False):
     layout=state.get('opening_bench',{}).get('layout',{})
     if not layout.get('verified'):raise BotFault('The actual native seat anchor is unavailable')
     with preserved_tracking_poses(live):
-        try:
+        def shoot_cassette():
+            nonlocal anchor,layout
+            hand="left" if cassette_closeup else "right"
+            side=0 if cassette_closeup else 1
             live.release()
             seat=compose(anchor,layout['seat'])
             head=live.text_result(live.call('get_head_pose',{'base_space':'local'}))['pose']
@@ -212,27 +251,95 @@ def workbench(live, timeout=90., film=False, on_ready=None, source_film=False):
             tape=observe()['opening_bench']['tapes'][1]
             tape_pose={'position':tape['position'],'orientation':tape['orientation']}
             home=compose(anchor,tape_pose)
-            head=approach(home)
+            if cassette_closeup:
+                rest('left');rest('right')
+                # One seated viewpoint on the open (positive Z) side of the
+                # native cushion. The tape is by the left shoulder and the
+                # deck is to its right. Looking over never moves the seat.
+                station=shifted(seat,[.09,.46,.265])['position']
+                def look_from_aisle(prop):
+                    offset=[a-b for a,b in zip(station,prop['position'])]
+                    return approach(prop,offset)
+                head=look_from_aisle(home)
+                rest('left');rest('right')
+                movie.mark('read-cassette-on-rack');time.sleep(1.6)
+            else:
+                head=approach(home)
             s=observe();anchor={'position':s['opening_position'],'orientation':s['opening_orientation']}
             tape=s['opening_bench']['tapes'][1]
             home=compose(anchor,{'position':tape['position'],'orientation':tape['orientation']})
-            move('right',home);hold(('right','Grip'))
-            wait(lambda s:s['opening_bench']['tapes'][1]['hand']==1,'tape-picked-up')
-            lifted={'position':[home['position'][0],home['position'][1]+.17,home['position'][2]],'orientation':home['orientation']}
-            move('right',lifted);live.release();time.sleep(1.7)
-            dropped=wait(lambda s:s['opening_bench']['tapes'][1]['hand']<0,'tape-released-and-settled')
-            checkpoint('tape-on-native-seat')
-            t=dropped['opening_bench']['tapes'][1]
-            move('right',compose(anchor,{'position':t['position'],'orientation':t['orientation']}));hold(('right','Grip'))
-            wait(lambda s:s['opening_bench']['tapes'][1]['hand']==1,'dropped-tape-recovered')
+            grip_target=home
+            if cassette_closeup:
+                forward=rotate(head['orientation'],[0.,0.,-1.])
+                heading=pointing([forward[0],0.,forward[2]])
+                def seated_grip(position,pitch):
+                    aim=mul(heading,[math.sin(pitch/2),0.,0.,math.cos(pitch/2)])
+                    return {'position':position,'orientation':mul(aim,inverse(aim_from_grip[hand]['orientation']))}
+                edge=min((shifted(home,p) for p in ((-.045,0.,0.),(.045,0.,0.),(0.,-.027,0.),(0.,.027,0.))),
+                         key=lambda edge:math.dist(edge['position'],station))
+                grip_target=seated_grip(edge['position'],-.40)
+            move(hand,grip_target);hold((hand,'Grip'))
+            wait(lambda s:s['opening_bench']['tapes'][1]['hand']==side,'tape-picked-up')
+            grip_from_tape={'position':[0.,0.,0.],'orientation':[0.,0.,0.,1.]}
+            if cassette_closeup:
+                current=observe();t=current['opening_bench']['tapes'][1]
+                anchor={'position':current['opening_position'],'orientation':current['opening_orientation']}
+                tape=compose(anchor,{'position':t['position'],'orientation':t['orientation']})
+                grip=_controller_pose(live,hand,'grip','local')
+                grip_from_tape=compose(inverse_pose(tape),grip)
+                # Keep the edge contact as the printed face turns toward the eye.
+                # Use the measured tape-to-hand offset throughout the close-up.
+                chest={'position':head['position'],'orientation':heading}
+                # Bring the tape up on the same side as the reaching arm.
+                carry=shifted(chest,[-.062,-.23,-.265])
+                carry['orientation']=pointing([a-b for a,b in zip(carry['position'],head['position'])])
+                flipped=compose(carry,{'position':[0.,0.,0.],'orientation':[0.,0.,1.,0.]})
+                neutral=seated_grip(carry['position'],-.12)['orientation']
+                def comfort(target):
+                    q=compose(target,grip_from_tape)['orientation']
+                    return abs(sum(a*b for a,b in zip(q,neutral)))
+                face=max((carry,flipped),key=comfort)
+                move(hand,compose(face,grip_from_tape));hold((hand,'Grip'))
+                movie.mark('cassette-face-in-hand')
+                inspect=compose(face,{'position':[.021,.018,.024],'orientation':[0.,.106,0.,.994366]})
+                move(hand,compose(inspect,grip_from_tape))
+                time.sleep(.59);hold((hand,'Grip'))
+            else:
+                lifted={'position':[home['position'][0],home['position'][1]+.17,home['position'][2]],'orientation':home['orientation']}
+                move(hand,lifted);live.release();time.sleep(1.7)
+                dropped=wait(lambda s:s['opening_bench']['tapes'][1]['hand']<0,'tape-released-and-settled')
+                checkpoint('tape-on-native-seat')
+                t=dropped['opening_bench']['tapes'][1]
+                move(hand,compose(anchor,{'position':t['position'],'orientation':t['orientation']}));hold((hand,'Grip'))
+                wait(lambda s:s['opening_bench']['tapes'][1]['hand']==side,'dropped-tape-recovered')
             slot=compose(anchor,layout['slot'])
-            if source_film:
+            if cassette_closeup:
+                hold((hand,'Grip'))
+                # Step alongside the deck with the tape, leaving room for
+                # the bionic forearm between the eye and the work surface.
+                station=shifted(seat,[.415,.535,.184])['position']
+                head=look_from_aisle(slot)
+                s=observe()
+                anchor={'position':s['opening_position'],'orientation':s['opening_orientation']}
+                layout=s['opening_bench']['layout'];slot=compose(anchor,layout['slot'])
+                if math.dist(station,slot['position'])>.78:
+                    raise BotFault('Deck is beyond a seated reach from the aisle')
+                # The carrier accepts either end of a cassette. Take the
+                # orientation closest to the acquired grip to spare the wrist.
+                other=compose(slot,{'position':[0.,0.,0.],'orientation':[0.,0.,1.,0.]})
+                current=_controller_pose(live,hand,'grip','local')['orientation']
+                def alignment(p):
+                    q=compose(p,grip_from_tape)['orientation']
+                    return abs(sum(a*b for a,b in zip(q,current)))
+                reverse=alignment(other)>alignment(slot)
+                if reverse:slot=other
+            elif source_film:
                 for attempt in range(2):
                     normal=rotate(slot['orientation'],[0.,0.,1.])
-                    hold(('right','Grip'))
+                    hold((hand,'Grip'))
                     head=approach(slot,[normal[0]*.38,normal[1]*.38+.08,normal[2]*.38])
                     s=observe()
-                    if s['opening_bench']['tapes'][1]['hand']!=1:raise BotFault('Cassette grip lost during framing')
+                    if s['opening_bench']['tapes'][1]['hand']!=side:raise BotFault('Cassette grip lost during framing')
                     anchor={'position':s['opening_position'],'orientation':s['opening_orientation']}
                     layout=s['opening_bench']['layout'];slot=compose(anchor,layout['slot'])
                     d=[a-b for a,b in zip(s['rendered']['head_pose']['position'],slot['position'])]
@@ -245,24 +352,43 @@ def workbench(live, timeout=90., film=False, on_ready=None, source_film=False):
                 head=approach(slot)
                 s=observe();anchor={'position':s['opening_position'],'orientation':s['opening_orientation']}
                 layout=s['opening_bench']['layout'];slot=compose(anchor,layout['slot'])
-            for height in (.12,.05,0.):move('right',shifted(slot,[0.,0.,height]));hold(('right','Grip'))
+            for height in (.12,.05,0.):
+                move(hand,compose(shifted(slot,[0.,0.,height]),grip_from_tape))
+                hold((hand,'Grip'))
+            if cassette_closeup:
+                # Align the cassette itself. The rendered hand may settle at a
+                # different offset after moving from the rack to the deck.
+                for _ in range(5):
+                    sample=observe();bench=sample['opening_bench'];t=bench['tapes'][1]
+                    if t['hand']!=side:raise BotFault('Lost the cassette before seating')
+                    anchor={'position':sample['opening_position'],'orientation':sample['opening_orientation']}
+                    actual=compose(anchor,{'position':t['position'],'orientation':t['orientation']})
+                    slot=compose(anchor,bench['layout']['slot'])
+                    if reverse:slot=compose(slot,{'position':[0.,0.,0.],'orientation':[0.,0.,1.,0.]})
+                    delta=math.dist(actual['position'],slot['position'])
+                    live.events.emit('cassette_alignment',state=t['state'],distance=delta)
+                    if delta<.009:break
+                    grip=_controller_pose(live,hand,'grip','local')
+                    move(hand,compose(slot,compose(inverse_pose(actual),grip)),.35)
+                    hold((hand,'Grip'))
+                else:raise BotFault('Held tape did not reach the open carrier')
             live.release();time.sleep(.45)
             wait(lambda s:s['opening_bench']['inserted']==1,'tape-seated-without-native-import')
-            rest('right')
+            rest(hand)
             checkpoint('player-tape-seated')
             if movie:movie.mark('touch-eject')
             live.release()
             target=compose(anchor,layout['eject'])
-            move('right',shifted(target,[0.,.08,0.]))
+            move(hand,shifted(target,[0.,.08,0.]))
             for _ in range(8):
                 sample=observe().get('rendered') or {}
-                if not sample.get('right_index_tip_tracked'):
+                if not sample.get(hand+'_index_tip_tracked'):
                     raise BotFault('Rendered index fingertip is unavailable for physical eject')
-                tip=sample['right_index_tip_local']['position']
+                tip=sample[hand+'_index_tip_local']['position']
                 delta=[a-b for a,b in zip(target['position'],tip)]
                 if math.dist(tip,target['position'])<.006:break
-                grip=_controller_pose(live,'right','grip','local')
-                move('right',{**grip,'position':[a+b for a,b in zip(grip['position'],delta)]},seconds=.2)
+                grip=_controller_pose(live,hand,'grip','local')
+                move(hand,{**grip,'position':[a+b for a,b in zip(grip['position'],delta)]},seconds=.2)
             else:raise BotFault('Index fingertip could not reach the physical eject button')
             time.sleep(.50)
             ejected=wait(lambda s:s['opening_bench']['inserted']==-1,'tape-ejected')
@@ -272,59 +398,92 @@ def workbench(live, timeout=90., film=False, on_ready=None, source_film=False):
             retained=observe()['opening_bench']['tapes'][1]
             if retained['state']!=6 or math.dist(position,retained['position'])>.002:
                 raise BotFault('Ejected cassette fell or drifted out of its carrier')
-            rest('right');checkpoint('player-lid-open-cassette-presented')
+            rest(hand);checkpoint('player-lid-open-cassette-presented')
             if movie:movie.mark('tape-ejected');time.sleep(1.)
             t=retained
             pickup=compose(anchor,{'position':t['position'],'orientation':t['orientation']})
-            move('right',{**pickup,'position':[pickup['position'][0],pickup['position'][1]+.15,pickup['position'][2]]})
-            hold(('right','Grip'))
-            move('right',pickup)
-            wait(lambda s:s['opening_bench']['tapes'][1]['hand']==1,'ejected-tape-recovered')
-            move('right',{'position':[home['position'][0],home['position'][1]+.06,home['position'][2]],'orientation':home['orientation']})
+            move(hand,{**pickup,'position':[pickup['position'][0],pickup['position'][1]+.15,pickup['position'][2]]})
+            # Keep fingers open while passing other objects on the case.
+            move(hand,pickup)
+            hold((hand,'Grip'))
+            wait(lambda s:s['opening_bench']['tapes'][1]['hand']==side,'ejected-tape-recovered')
+            move(hand,{'position':[home['position'][0],home['position'][1]+.06,home['position'][2]],'orientation':home['orientation']})
             live.release();time.sleep(.40)
+            if cassette_closeup:
+                wait(lambda s:all(t['state'] not in (4,5,6) for t in s['opening_bench']['tapes']),
+                     'carrier-clear-for-continue')
+                movie.end()
+                return {'status':'observed_cassette_insert_eject','outcomes':outcomes,'captures':captures,
+                        'film':movie.takes,'visual_acceptance':'pending_both_eye_review'}
+        def shoot_camera():
             if movie:movie.begin('instant-camera-and-polaroid')
             camera=studio()['camera'];head=approach(camera)
             camera=studio()['camera']
             move('right',shifted(camera,[.05,-.025,0.]));hold(('right','Grip'))
             wait(lambda s:s['rendered']['studio']['camera_hand']==1,'physical-camera-grabbed')
             if movie:time.sleep(.4);hold(('right','Grip'))
+            if source_film:
+                # The board is over the photographer's left shoulder at the
+                # workbench. Turn to face it before raising the camera.
+                current=studio()
+                framed=compose(current['room'],current['board'])
+                offset=[a-b for a,b in zip(head['position'],framed['position'])]
+                hold(('right','Grip'))
+                head=approach(framed,offset)
+                hold(('right','Grip'))
             camera_target=camera_view('right',head) if movie else shifted(head,[.16,-.10,-.42])
             if movie:movie.mark('camera-shutter')
+            previous_photo=studio()['photo']
             move('right',camera_target);hold(('right','Grip'),('right','Trigger'))
-            wait(lambda s:s['rendered']['studio']['photo']>0,'camera-native-scene-printed',seconds=8.)
+            printed=wait(lambda s:s['rendered']['studio']['photo']>previous_photo,'camera-native-scene-printed',seconds=8.)
+            printed_photo=printed['rendered']['studio']['photo']
             live.release(keep=(('right','Grip',None),));rest('left');checkpoint('camera-live-view-and-print')
             grip=_controller_pose(live,'right','grip','local')
             camera=studio()['camera']
             attachment=compose(inverse_pose(grip),camera)
-            front={**camera,'orientation':mul(camera['orientation'],[0.,1.,0.,0.])}
+            # Turn the lens toward the viewer with the handle on the
+            # forearm side. A full 180 degree wrist flip reverses the
+            # handle and forces the emerging print through the elbow.
+            # With the photographer facing the subject the right handle
+            # must arc *away* from the eye to show the emerging print.
+            turn=.8660254 if source_film else -.8660254
+            front={**camera,'orientation':mul(camera['orientation'],[0.,turn,0.,.5])}
             move('right',compose(front,inverse_pose(attachment)));hold(('right','Grip'))
             checkpoint('instant-camera-front-and-side-grip')
             move('right',grip);hold(('right','Grip'))
-            room=studio()['room'];move('right',compose(room,studio()['camera_home']))
+            if source_film:
+                current=studio()
+                home=compose(current['room'],current['camera_home'])
+                hold(('right','Grip'))
+                head=approach(home)
+                hold(('right','Grip'))
+            return_camera('right')
             live.release();time.sleep(.30)
             rest('right')
-            camera=studio()['camera'];head=approach(camera)
-            # Keep the hand open while it travels across the table: a loose
-            # print can otherwise be picked up before the hand reaches the camera.
-            live.release()
-            move('left',studio()['camera'])
-            hold(('left','Grip'))
-            picked=studio()
-            if any(p['hand']==0 for p in picked['papers']) or picked['marker_hand']==0:
-                raise BotFault('Left hand acquired another object at camera contact')
-            wait(lambda s:s['rendered']['studio']['camera_hand']==0,'left-camera-grip-before-contact')
-            previous_photo=studio()['photo']
-            if movie:time.sleep(.4);hold(('left','Grip'))
-            move('left',camera_view('left',head) if movie else shifted(head,[-.16,-.10,-.42]))
-            hold(('left','Grip'),('left','Trigger'))
-            printed=wait(lambda s:s['rendered']['studio']['photo']>previous_photo,'left-camera-native-scene-printed',seconds=8.)
-            printed_photo=printed['rendered']['studio']['photo']
-            live.release(keep=(('left','Grip',None),))
-            checkpoint('left-camera-live-view-and-print')
-            room=studio()['room'];move('left',compose(room,studio()['camera_home']))
-            live.release();time.sleep(.30);rest('left')
+            if not camera_chapter:
+                camera=studio()['camera'];head=approach(camera)
+                # Keep the hand open while it travels across the table: a loose
+                # print can otherwise be picked up before the hand reaches the camera.
+                live.release()
+                move('left',studio()['camera'])
+                hold(('left','Grip'))
+                picked=studio()
+                if any(p['hand']==0 for p in picked['papers']) or picked['marker_hand']==0:
+                    raise BotFault('Left hand acquired another object at camera contact')
+                wait(lambda s:s['rendered']['studio']['camera_hand']==0,'left-camera-grip-before-contact')
+                previous_photo=studio()['photo']
+                if movie:time.sleep(.4);hold(('left','Grip'))
+                move('left',camera_view('left',head) if movie else shifted(head,[-.16,-.10,-.42]))
+                hold(('left','Grip'),('left','Trigger'))
+                printed=wait(lambda s:s['rendered']['studio']['photo']>previous_photo,'left-camera-native-scene-printed',seconds=8.)
+                printed_photo=printed['rendered']['studio']['photo']
+                live.release(keep=(('left','Grip',None),))
+                checkpoint('left-camera-live-view-and-print')
+                return_camera('left')
+                live.release();time.sleep(.30);rest('left')
             if not movie:
                 current=studio()
+                room=current['room']
                 existing_note_ids={p['id'] for p in current['papers'] if not p['photo']}
                 if any(not p['photo'] and not p['pinned'] for p in current['papers']):
                     raise BotFault('Workbench note test would rewrite an existing note; collection preserved')
@@ -398,7 +557,10 @@ def workbench(live, timeout=90., film=False, on_ready=None, source_film=False):
                 board_note=compose(room,shifted(board,[-.09,0.,.006]))
                 board_world=compose(room,board)
                 normal=rotate(board_world['orientation'],[0.,0.,1.])
-                head=approach(board_world,[n*.55+( .10 if i==1 else 0.) for i,n in enumerate(normal)])
+                # The native seated shoulder can be 25 cm behind the eye.
+                # Put the sheet within bent-arm reach of the board instead
+                # of asking the bionic hand to span almost 80 cm.
+                head=approach(board_world,[n*.39+(.10 if i==1 else 0.) for i,n in enumerate(normal)])
                 room=studio()['room'];board_world=compose(room,board)
                 board_note=compose(room,shifted(board,[-.09,0.,.006]))
                 gaze=pointing([b-a for a,b in zip(head['position'],board_world['position'])])
@@ -421,7 +583,7 @@ def workbench(live, timeout=90., film=False, on_ready=None, source_film=False):
             move('left',compose(room,photo['pose']));hold(('left','Grip'))
             wait(lambda s:any(p['id']==photo['id'] and p['hand']==0 for p in s['rendered']['studio']['papers']),'polaroid-picked-up')
             if movie:movie.mark('polaroid-in-hand')
-            head=approach(board_world,[n*.55+( .10 if i==1 else 0.) for i,n in enumerate(normal)])
+            head=approach(board_world,[n*.39+(.10 if i==1 else 0.) for i,n in enumerate(normal)])
             room=studio()['room'];board_world=compose(room,board)
             # Avoid silently placing a new print on top of an existing paper.
             # Board and paper poses are both room-local here.
@@ -450,8 +612,11 @@ def workbench(live, timeout=90., film=False, on_ready=None, source_film=False):
                 move('left',compose(current['room'],current['marker']));hold(('left','Grip'))
                 wait(lambda s:s['rendered']['studio']['marker_hand']==0,'left-marker-grabbed')
                 current=studio();paper=next(p for p in current['papers'] if p['id']==note_id)
-                paper_world=compose(current['room'],paper['pose']);normal=rotate(paper_world['orientation'],[0.,0.,1.])
-                approach(paper_world,[n*.55+(.10 if i==1 else 0.) for i,n in enumerate(normal)])
+                paper_world=compose(current['room'],paper['pose'])
+                # With the native seated shoulders 25 cm behind the eye,
+                # a 55 cm viewing distance leaves the pen well short of the
+                # wall. Lean in and put the left shoulder in line with the note.
+                approach(paper_world,rotate(paper_world['orientation'],[.10,.11,.29]))
                 current=studio();paper=next(p for p in current['papers'] if p['id']==note_id)
                 stroke_count=paper['strokes'];paper_world=compose(current['room'],paper['pose'])
                 for dx in (-.020,-.010,0.,.010,.020):
@@ -467,6 +632,11 @@ def workbench(live, timeout=90., film=False, on_ready=None, source_film=False):
             return {'status':'observed_workbench_loop','outcomes':outcomes,'captures':captures,
                     'film':movie.takes if movie else None,
                     'elapsed_seconds':time.monotonic()-started,'visual_acceptance':'pending_both_eye_review'}
+        try:
+            if not camera_chapter:
+                tape_result=shoot_cassette()
+                if tape_result:return tape_result
+            return shoot_camera()
         finally:
             live.release()
             if movie:movie.end()

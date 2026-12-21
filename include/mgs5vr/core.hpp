@@ -15,6 +15,9 @@ float dot(Vec3 a, Vec3 b);
 Vec3 rotate(Quat q, Vec3 v);
 Pose compose(Pose parentFromChild, Pose childFromLocal);
 Pose inverse(Pose pose);
+// Compute the local displacement before rotating. In open worlds the two
+// origins can be kilometres from zero but only millimetres apart.
+Pose relativePose(Pose parent,Pose child);
 bool valid(Pose pose);
 Pose recenteredScreen(Pose head, float distance);
 
@@ -63,4 +66,5 @@ struct WeaponSockets { Pose weaponFromGrip; Pose weaponFromMuzzle; bool calibrat
 struct WeaponPose { Pose referenceFromWeapon, referenceFromMuzzle; };
 std::optional<WeaponPose> solveWeapon(Pose referenceFromGrip, const WeaponSockets& sockets,
                                     bool tracked);
+Pose uprightOrigin(Pose pose) noexcept;
 }

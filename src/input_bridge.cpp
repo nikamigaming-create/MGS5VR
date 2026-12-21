@@ -5,6 +5,17 @@
 #include <cmath>
 #include <cstdlib>
 namespace mgs5vr {
+float FootReleaseStop::movementScale(uintptr_t owner,bool eligible,bool moving,uint64_t time,float distance) noexcept{
+    if(!eligible||!owner){*this={};return 1.f;}
+    if(owner!=owner_){*this={};owner_=owner;}
+    if(moving){lastMove_=time;release_=0;carry_=0;return 1.f;}
+    if(!release_&&lastMove_&&time>=lastMove_&&time-lastMove_<=100)release_=time;
+    if(!release_||time<release_||time-release_>900||!(distance>0.f))return 1.f;
+    constexpr float maximumCarry=.065f;
+    const auto admitted=std::min(distance,std::max(0.f,maximumCarry-carry_));
+    carry_+=admitted;
+    return admitted/distance;
+}
 namespace { std::atomic_bool loadingPromptConfirm{},physicalGamepad{}; }
 bool nativeGamepadActive() noexcept{return physicalGamepad.load();}
 void setNativeGamepadActive(bool active) noexcept{physicalGamepad.store(active);}
@@ -34,6 +45,20 @@ void applyOnFootActions(GamepadSample& sample,bool& weaponReady,OnFootActions ac
         sample.buttons|=diveOrSwitch;
     }
 }
+std::array<float,2> crouchedMoveAxis(std::array<float,2> stick) noexcept {
+    const float magnitude=std::hypot(stick[0],stick[1]);
+    constexpr float precisionStart=.35f,precisionEnd=.55f,normalGait=.80f;
+    if(magnitude<=precisionStart||magnitude>=normalGait)return stick;
+    // Keep the native movement threshold reachable. In the live game .31
+    // failed to start crouched movement and .35 moved, so soften the range
+    // above .35 without sending an early stop or changing the stick bearing.
+    constexpr float precisionOutput=.37f;
+    const float mapped=magnitude<precisionEnd
+        ?std::lerp(precisionStart,precisionOutput,(magnitude-precisionStart)/(precisionEnd-precisionStart))
+        :std::lerp(precisionOutput,normalGait,(magnitude-precisionEnd)/(normalGait-precisionEnd));
+    const float scale=mapped/magnitude;
+    return {stick[0]*scale,stick[1]*scale};
+}
 float SnapTurn::update(float x,float y,bool available){
     if(!available||!std::isfinite(x)||!std::isfinite(y)){armed_=false;return 0;}
     if(std::abs(x)<.35f&&std::abs(y)<.35f){armed_=true;return 0;}
@@ -54,7 +79,7 @@ bool mountedViewOwnsRightStick(TravelMode mode,bool rigInput,bool nativeExclusiv
     return rigInput&&!nativeExclusive&&!stickNavigation
         &&(mode==TravelMode::horse||mode==TravelMode::vehicle||mode==TravelMode::nativeAction);
 }
-TravelMode travelModeFromPlayerStatus(const std::array<uint32_t,5>& flags,uint16_t ridden) noexcept{
+TravelMode travelModeFromPlayerStatus(const std::array<uint32_t,5>& flags,uint16_t ridden,uint16_t nativeAction) noexcept{
     const auto status=[&](unsigned bit){return (flags[bit/32]&(1u<<(bit%32)))!=0;};
     if(status(37))return TravelMode::unknown;
     if(status(26))return TravelMode::vehicle;
@@ -66,7 +91,8 @@ TravelMode travelModeFromPlayerStatus(const std::array<uint32_t,5>& flags,uint16
     // BEHIND clears NORMAL_ACTION too, but wall cover still uses the player's
     // handheld gun and physical aim. Treating it as a stationary weapon drops
     // that rig and routes the right stick into native action aiming.
-    if(!status(7)&&status(4)&&status(145)&&!status(90)&&!status(134)
+    const bool operatorPosture=status(4)||(status(5)&&stationaryWeaponAction(nativeAction));
+    if(!status(7)&&operatorPosture&&status(145)&&!status(90)&&!status(134)
        &&!status(87)&&!status(88)&&!status(83)&&!status(58)&&!status(56)&&!status(59))
         return TravelMode::nativeAction;
     return TravelMode::onFoot;

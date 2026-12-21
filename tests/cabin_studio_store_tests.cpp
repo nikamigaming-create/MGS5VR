@@ -30,6 +30,34 @@ void log(std::string_view message) noexcept{
 void checkHr(HRESULT result,const char* operation){if(FAILED(result))throw std::runtime_error(operation);}
 }
 namespace {
+void checkViewfinder(){
+    using namespace mgs5vr;
+    CabinStudioFrame camera{};
+    camera.available=true;
+    int scene{},other{},typedView{},idle{};
+    const auto finder=[&](bool menu=false,bool optic=false,bool rocket=false){
+        const auto* captured=studioCameraRequested(camera,menu,optic,rocket)?&scene:nullptr;
+        return studioViewfinderSource(captured,&scene,&typedView,&idle);
+    };
+    camera.cameraHand=1;
+    expect(finder()==&typedView,"held camera borrows its matching typed view");
+    camera.cameraHand=-1;
+    expect(finder()==&idle,"stowing the camera releases the live view even if another optic reuses the scene");
+    camera.cameraHand=0;
+    camera.pullingMask=1;
+    expect(finder()==&idle,"pulling the camera has no live view");
+    camera.pullingMask=0;
+    camera.review=true;
+    expect(!studioCameraRequested(camera,false,false,false),"gallery review does not request a live scene");
+    camera.review=false;
+    expect(finder(true)==&idle&&finder(false,true)==&idle&&finder(false,false,true)==&idle,
+        "menus, optics and rocket guidance cannot supply the camera feed");
+    expect(studioViewfinderSource(&other,&scene,&typedView,&idle)==&idle
+        &&studioViewfinderSource(nullptr,nullptr,&typedView,&idle)==&idle,
+        "a missing or unrelated scene cannot borrow the shared view");
+    expect(finder()==&typedView,"the live view returns after the camera regains the scene");
+}
+
 void writePhoto(const std::filesystem::path& path){
     using Microsoft::WRL::ComPtr;using mgs5vr::checkHr;
     ComPtr<IWICImagingFactory> factory;
@@ -47,6 +75,7 @@ void writePhoto(const std::filesystem::path& path){
 }
 int main(){
     using namespace mgs5vr;namespace fs=std::filesystem;
+    checkViewfinder();
     wchar_t appData[32768]{};GetEnvironmentVariableW(L"LOCALAPPDATA",appData,32768);
     const fs::path root(appData);
     // CTest must supply this dedicated root before the production storage
@@ -80,11 +109,58 @@ int main(){
             "retry preserves the actual note content and identity");
 
         constexpr uint64_t photo=711;
-        expect(!studioPhotoPixels(photo),"missing photo returns unavailable pixels");
+        StudioPhotoSurface print,gallery,offline;
+        unsigned printUploads{},galleryAttempts{};
+        bool printed{},displayed{};
+        const auto valid=[](const StudioPhotoPixels* pixels){
+            return pixels&&pixels->width==1&&pixels->height==1&&pixels->bgra.size()==1&&pixels->bgra[0]==0xff123456;
+        };
+        const auto printFace=[&](const StudioPhotoPixels* pixels){
+            ++printUploads;printed=valid(pixels);return true; // The caption can draw by itself.
+        };
+        const auto galleryFace=[&](const StudioPhotoPixels* pixels){
+            ++galleryAttempts;displayed=valid(pixels);return displayed;
+        };
+        expect(print.update(photo,1,0,printFace)&&!printed,
+            "a missing photo leaves its handwritten caption visible");
+        expect(!gallery.update(photo,0,0,galleryFace)&&!displayed,
+            "a missing selection cannot display a previous gallery image");
+        unsigned offlineUploads{};
+        bool placeholder{};
+        const auto offlineFace=[&](const StudioPhotoPixels* pixels){
+            ++offlineUploads;placeholder=pixels==nullptr;return placeholder||valid(pixels);
+        };
+        expect(offline.update(photo,0,0,offlineFace)&&placeholder
+            &&offline.update(photo,0,900,offlineFace)&&offlineUploads==1,
+            "offline indicator is shared between eyes and kept through retries");
+        print.update(photo,1,999,printFace);
+        gallery.update(photo,0,999,galleryFace);
+        expect(printUploads==1&&galleryAttempts==1,"neither eye repeatedly rebuilds unavailable surfaces");
+        expect(print.update(photo,1,1000,printFace)&&printUploads==1,
+            "a second missing-file result reuses the existing caption");
         writePhoto(directory/L"711.png");
-        expect(waitFor([&]{const auto pixels=studioPhotoPixels(photo);
-            return pixels&&pixels->width==1&&pixels->height==1&&pixels->bgra.size()==1&&pixels->bgra[0]==0xff123456;}),
-            "photo decode recovers after a missing file appears");
+        const auto started=GetTickCount64();
+        expect(waitFor([&]{
+            const auto now=1000+(GetTickCount64()-started);
+            print.update(photo,1,now,printFace);
+            gallery.update(photo,0,now,galleryFace);
+            offline.update(photo,0,now,offlineFace);
+            return printed&&displayed&&!placeholder;
+        }),"print and gallery recover the same photo without editing the ink or changing selection");
+        expect(offlineUploads==2,"a restored photo replaces its offline indicator once");
+        const auto attempts=galleryAttempts;
+        print.update(photo,1,7000,printFace);
+        gallery.update(photo,0,7000,galleryFace);
+        expect(printUploads==2&&galleryAttempts==attempts,"recovered faces stay cached across both eyes");
+        expect(print.update(photo,2,7001,printFace)&&printed&&printUploads==3,
+            "new ink redraws the correct image");
+        expect(!gallery.update(712,0,7001,galleryFace)&&!displayed,
+            "a missing new selection hides the old gallery texture");
+        expect(gallery.update(photo,0,7002,galleryFace)&&displayed,
+            "changing selection does not wait for another photo's retry");
+        expect(!gallery.update(photo,1,7003,[](const StudioPhotoPixels*){return false;})
+            &&!gallery.update(photo,1,8002,galleryFace)&&gallery.update(photo,1,8003,galleryFace),
+            "an unsuccessful GPU upload retries at the next deadline");
     }catch(const std::exception& e){++failures;std::cerr<<"FAIL test exception: "<<e.what()<<'\n';}
     stopCabinStudioStore();
     if(SUCCEEDED(com))CoUninitialize();

@@ -63,6 +63,7 @@ private:
 inline constexpr Vec3 binocularOcularCenter{-.032788f,-.000562f,.05512f};
 inline constexpr Vec3 binocularObjectiveCenter{-.032788f,-.000562f,-.0505f};
 inline constexpr float binocularOcularRadius=.0175f;
+inline constexpr float binocularMinimumFacing=.15f;
 inline constexpr float binocularEyeRelief=.10f;
 // Collision clearance is independent of the optical reference distance.
 // Permit the pupil to grow naturally as it approaches the eye, while keeping
@@ -177,8 +178,11 @@ private:
 // Independent native scene camera. It follows the device even while carried;
 // neither HMD eye pose nor its field of view is an input or an output.
 std::optional<EyeView> binocularSceneView(const OpticPose& optic,float magnification);
-// Eyes inside the comfortable exit-pupil region receive the aperture image.
+// Rear-glass visibility is independent of the interaction distance.
 bool binocularEyeVisible(const OpticPose& optic,Pose eye,float maxEyeDistance=.30f);
+// A conservative test for scheduling the independent lens scene. Never
+// clip the housing, gate recon input, or require both eyes to see the rim.
+bool binocularLensInView(const OpticPose& optic,const EyeView& eye,float maxEyeDistance=.30f);
 
 // Validate tracking without moving either native head-derived stereo origin.
 // The independent device scene supplies magnification inside its aperture.

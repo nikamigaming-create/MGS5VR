@@ -1,5 +1,17 @@
 # Runtime and game integration
 
+## Where a frame comes from
+
+| Responsibility | Entry points and ownership |
+| --- | --- |
+| Session and tracking | `src/xr_runtime.cpp` owns the OpenXR session and its reference spaces. `src/xr_body_tracking.cpp` owns the session’s FB body tracker, requests META high fidelity and reads the chest, neck, shoulder and elbow positions at predicted display time. |
+| Input | `src/controls.cpp` loads the effective mapping and indexes competing chords. Frame updates resolve the current context. `src/input_bridge.cpp` publishes the resulting game input. |
+| Snake’s body | `src/arm_ik.cpp` fits native-length chains. `src/controller_rig.cpp` reads the native palette, applies the solves and restores the game’s animation after skinning. `src/player_visibility.cpp` owns draw visibility. |
+| Stereo | `src/render_camera.cpp` supplies the game’s eye views. `src/mailbox.cpp` transfers a complete pair, `src/eye_resampler.cpp` handles size conversion and `src/xr_runtime.cpp` submits the layers. |
+| Optics and UI | `src/retail_model.cpp` decodes owned FMDL and DDS files. `src/optic_renderer.cpp` builds GPU resources and draws the optic. `src/ui_renderer.cpp` draws native UI surfaces. |
+| Installation and launch | `tools/workspace.py` checks and deploys development and published slots. `tools/launcher.cpp` and the launcher PowerShell commands handle player launch and settings. `tools/nightly.py` verifies the public nightly payload. |
+| Gameplay checks | `tools/gameplay_bot/live.py` connects to the game and operator. `input_evidence.py` interprets observed native inputs. `semantic_action.py` drives and verifies a single binding. `motion.py` validates and applies controller poses. |
+
 The core includes independent transforms for a native hand's palm frame and for
 placing native UI clip coordinates on a world-space panel. The palm frame uses
 the wrist and index/little knuckles, with a provisional center 55% of the way
@@ -35,6 +47,13 @@ Game D3D11 Present, before real Present
 
 The producer never waits for the compositor. If the mailbox is occupied, it drops the new capture. The consumer retains valid pixels when the producer stops; XR event polling, tracking and frame submission run independently. Game immediate-context pipeline bindings are untouched. Resize/reset creates a new texture epoch; no backbuffer reference is retained across Present. Both devices must have the same adapter LUID. RGBA8/BGRA8 desktop output and a matching sRGB runtime format are required; HDR/color conversion and cross-GPU capture are unsupported.
 
+The hidden probe locates the factory used for the native game swapchain.
+Only the game receives a capture interface from CreateSwapChain. Present
+and ResizeBuffers forward to the underlying DXGI object without changing
+its method table or entry points. Other graphics clients retain their own
+interfaces. Resizing blocks capture while releasing the capture mutex before
+entering DXGI, so nested window callbacks can finish.
+
 The default mode is a mono video surface in a stereo environment. Rendered cinematics and videos appear on that surface. The opt-in native scene mode uses the separate path below. Native iDroid/pause can switch to the screen and return to the same player camera; complete cinematic/loading classification remains unfinished.
 
 ## Experimental native stereo pixel path
@@ -62,13 +81,24 @@ the full image. Tests compare source pixel rays against projection rays across
 both crops. This removed the sampled sky rectangle in SIM; physical stereo,
 native source/culling projection and shared temporal resources remain unaccepted.
 
-New source pairs must be complete, from the current activation and no older than
-150 ms. Swapchain waits are nonblocking and both eyes must be ready before either
-new image is released. During runtime stalls only, an already accepted pair may
-be presented for up to 500 ms with its original poses/FOVs, while current head
-tracking is valid and the camera is active. This bounded presentation allowance
-does not admit stale new sources or relabel old pixels with current tracking.
-Empty and retained submissions and slow runtime stages are observable in the log.
+Start a draw only with a current camera and samples at most 150 ms old.
+Carry the same sample time, source, tracking sequence, activation and original
+eye poses through command execution, both mailbox copies and XR submission.
+Both swapchains must be ready before releasing either new image.
+
+Ordinary delivery also expires at 150 ms. GZ player views and the TPP playable
+cabin can deliver a completed draw up to 500 ms from its original sample when
+the camera, player, tracking space, focused session and native menu generation
+still match. The source needs an exact skin join. Recheck ownership after
+nonblocking swapchain acquisition. Reject repeated or regressing tagged
+draws. Delayed delivery cannot provide fresh aim, tracking or lighting input.
+
+An already accepted pair can remain visible during a stall. Retain its actual
+poses and FOVs. A graphics reset, changed reference space or retired camera
+invalidates ordinary reuse. Short, separately checked handoffs cover a native
+shot change, physical Continue and GZ weapon transitions. The presentation
+log separates delayed pairs, pending menu frames, empty frames and image age.
+The performance log counts new projected sources, including delayed pairs.
 
 ## Native listener publication
 
@@ -96,8 +126,9 @@ The player-camera publication also supplies the player's world transform and ani
 head-bone transform. The opt-in head camera validates these rigid transforms and joins
 the derived head position to the exact native camera object and source pose before
 applying the HMD delta. It replaces the third-person boom position without holding ADS.
-Tracked poses older than 150 ms suspend writes/submission while preserving the origin
-and activation; fresh tracking resumes. Camera identity or matrix mismatches still cancel.
+Tracked poses older than 150 ms suspend new camera writes while preserving
+the origin and activation. Fresh tracking resumes the camera. Camera identity
+or matrix mismatches still cancel.
 
 Player visibility follows the camera's player pointer to its appearance component and
 bounded model collection, checking the ownership backlink and expected runtime types.

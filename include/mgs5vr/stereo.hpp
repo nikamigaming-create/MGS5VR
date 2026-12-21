@@ -25,6 +25,15 @@ std::optional<float> fittedScreenWidth(float requested,float distance,float aspe
 std::optional<Pose> wristPopupPose(Pose forearm,Pose head,float height);
 // Carried beside the pixels under the GPU mailbox mutex. Never reconstructed
 // from the newest tracking sample at presentation time.
+// Set only for a tracked scene whose camera and skin had a fresh, exact
+// join before rendering began. Both eyes carry the same immutable owner.
+struct StereoDeliveryOwner {
+    uintptr_t camera{},player{};
+    uint64_t referenceEpoch{},presentationEpoch{},menuGeneration{};
+    bool handheld{};
+    bool complete() const noexcept {return camera&&player&&referenceEpoch&&presentationEpoch;}
+    bool operator==(const StereoDeliveryOwner&) const = default;
+};
 struct EyeFrame {
     EyeView view{};
     uint64_t sourceSequence{},trackingSequence{},activation{},sampleTime{};
@@ -32,6 +41,7 @@ struct EyeFrame {
     bool projected{},joined{};
     EyeFov displayFov{}; // Requested optics; view.fov describes the rendered pixels.
     float magnification{1}; // Scene angles are optically magnified into displayFov.
+    StereoDeliveryOwner delivery{};
 };
 bool valid(EyeFov fov);
 std::optional<EyeFov> opticalFov(EyeFov fov,float magnification);
@@ -59,14 +69,23 @@ Pose nativeEyePose(Pose nativeHead,Pose sourceHead,Pose sourceEye,float units=1)
 // The resulting controller axes retain the OpenXR grip/aim convention. Unlike
 // a FOX camera, a controller is not conjugated back into FOX camera-local axes.
 Pose nativeTrackedPose(Pose nativeHead,Pose sourceHead,Pose trackedPose,float units=1);
-bool readyEyePair(const std::array<EyeFrame,2>& eyes,uint64_t activation,uint64_t now,uint64_t maximumAgeMs=150);
-// Admission requires a fresh, joined pair. Once uploaded, that exact image and
+// Inverse for world-space skin contacts in metres, keeping the controller axes.
+Pose trackingPoseFromNative(Pose nativeHead,Pose sourceHead,Pose nativeContact);
+inline constexpr uint64_t freshEyeAgeMs=150;
+inline constexpr uint64_t maximumDeliveryAgeMs=500;
+bool readyEyePair(const std::array<EyeFrame,2>& eyes,uint64_t activation,uint64_t now,uint64_t maximumAgeMs=freshEyeAgeMs);
+// Transport can carry a late render, but only XR can verify the live owner.
+bool transferableEyePair(const std::array<EyeFrame,2>& eyes,uint64_t now);
+// Admission requires a joined pair. Once uploaded, that exact image and
 // its original poses can be reprojected during a producer/runtime stall. Age
 // does not turn valid stored pixels into a missing image. Epoch, activation,
 // clock and camera/tracking ownership must still be checked at presentation.
 class AcceptedStereoFrame {
 public:
-    bool accept(const std::array<EyeFrame,2>& eyes,uint64_t epoch,uint64_t activation,uint64_t now,uint64_t referenceEpoch=0);
+    bool canAccept(const std::array<EyeFrame,2>& eyes,uint64_t epoch,uint64_t activation,uint64_t now,
+                   uint64_t referenceEpoch,StereoDeliveryOwner live) const;
+    bool accept(const std::array<EyeFrame,2>& eyes,uint64_t epoch,uint64_t activation,uint64_t now,
+                uint64_t referenceEpoch=0,StereoDeliveryOwner live={});
     bool presentable(uint64_t epoch,uint64_t activation,uint64_t now,uint64_t referenceEpoch=0) const;
     // A positively identified native shot handoff may display the PREVIOUS
     // image with its original poses for at most 250 ms while new eyes arrive.

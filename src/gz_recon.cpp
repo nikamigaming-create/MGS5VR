@@ -25,9 +25,15 @@ RadioQuery radioQuery;
 ReconDwell dwell;
 ReconClearPolicy clearPolicy;
 std::array<uintptr_t,256> recordCharacters{};
-uintptr_t priorEntity{},priorRecord{};
-uint64_t priorActivation{},consumed{},consumedClear{};
-bool wasHeld{};
+GzReconSession session;
+uintptr_t priorRecord{};
+uint64_t consumed{},consumedClear{};
+void endSession(){
+    if(!session.owner)return;
+    session={};priorRecord=0;dwell.reset();
+    std::lock_guard guard(frameMutex);
+    radioQuery={};
+}
 bool copy(uintptr_t address,void* output,size_t bytes){
     SIZE_T copied{};
     return address&&ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(address),output,bytes,&copied)&&copied==bytes;
@@ -58,19 +64,13 @@ std::array<float,16> affine(Pose pose){
     result[12]=pose.position.x;result[13]=pose.position.y;result[14]=pose.position.z;result[15]=1;return result;
 }
 struct NativeScope {
-    uintptr_t owner{},viewport{},camera{};
-    uint8_t scan{},radioScan{};
-    std::array<float,5> parameters{};
-    explicit NativeScope(uintptr_t value):owner(value),viewport(get<uintptr_t>(value+0x7b0)),camera(get<uintptr_t>(value+0x7b8)),scan(get<uint8_t>(value+0x7a0)){
-        copy(value+0x778,parameters.data(),sizeof(parameters));
-        radioScan=get<uint8_t>(value+0x7a1);
-    }
+    uintptr_t owner;
+    const GzHomingState& saved;
     ~NativeScope(){
-        std::memcpy(reinterpret_cast<void*>(owner+0x778),parameters.data(),sizeof(parameters));
-        *reinterpret_cast<uint8_t*>(owner+0x7a0)=scan;
-        *reinterpret_cast<uint8_t*>(owner+0x7a1)=radioScan;
-        *reinterpret_cast<uintptr_t*>(owner+0x7b0)=viewport;
-        *reinterpret_cast<uintptr_t*>(owner+0x7b8)=camera;
+        std::memcpy(reinterpret_cast<void*>(owner+0x778),saved.parameters.data(),sizeof(saved.parameters));
+        std::memcpy(reinterpret_cast<void*>(owner+0x7a0),saved.scan.data(),sizeof(saved.scan));
+        *reinterpret_cast<uintptr_t*>(owner+0x7b0)=saved.viewport;
+        *reinterpret_cast<uintptr_t*>(owner+0x7b8)=saved.camera;
     }
 };
 void update(void* raw){
@@ -81,15 +81,18 @@ void update(void* raw){
     const auto now=steadyMilliseconds();const auto status=headCamera().status();
     const auto menu=enabled.load()?readGzMenuState(image,copy):std::nullopt;
     const auto entity=get<uintptr_t>(owner+0x30);
-    if(!entity||frame.playerOwner!=entity){original(raw);return;}
+    if(!entity||frame.playerOwner!=entity){
+        if(session.owner==owner)endSession();
+        original(raw);return;
+    }
     const auto& optic=frame.controllers.optic;
     const bool held=enabled.load()&&frame.applied&&status.active&&!status.suspended
         &&frame.activation==status.activation&&frame.playerOwner==entity
         &&menu&&!menu->pause&&!menu->idroid
         &&optic.held&&optic.pose.tracked&&optic.pose.ray.tracked&&optic.pose.kind==OpticKind::binocular;
     if(!held){
-        if(wasHeld)*reinterpret_cast<uint8_t*>(owner+0x7d9)=1;
-        wasHeld=false;dwell.reset();original(raw);return;
+        if(session.owner==owner&&session.entity==entity)*reinterpret_cast<uint8_t*>(owner+0x7d9)=1;
+        endSession();original(raw);return;
     }
     // A delayed render sample suspends acquisition, not the physical equip
     // session. It must not repeatedly flush otherwise valid native results.
@@ -99,39 +102,43 @@ void update(void* raw){
     const auto entry=registry?get<uintptr_t>(registry+0x128):0;
     const auto player=entry?get<uintptr_t>(entry+0x150):0;
     const auto parameters=get<uintptr_t>(image+0x1e3b8e8);
-    const auto viewport=get<uintptr_t>(owner+0x7b0),camera=get<uintptr_t>(owner+0x7b8);
+    const auto saved=readGzHomingState(owner,copy);
+    const auto pool=get<uintptr_t>(image+0x1e687d0);
     const float distance=parameters?get<float>(parameters+0xb0):0;
     const float radioDistance=parameters?get<float>(parameters+0xb4):0;
     const float range=parameters?get<float>(parameters+0xb8):0;
     const float power=frame.controllers.magnification;
     if(!table||get<uintptr_t>(table+0x50*8)!=owner+0x28||!player||get<uintptr_t>(player+0x38)!=entity
-       ||get<uintptr_t>(viewport)!=image+0x1841918||get<uintptr_t>(camera)!=image+0x1841378
+       ||!pool||!saved||get<uintptr_t>(saved->viewport)!=image+0x1841918||get<uintptr_t>(saved->camera)!=image+0x1841378
        ||!std::isfinite(distance)||distance<=0||distance>2000||!std::isfinite(range)||range<=0||range>2
        ||!std::isfinite(radioDistance)||radioDistance<=0||radioDistance>2000
        ||!std::isfinite(power)||power<1||power>4){
-        wasHeld=false;dwell.reset();original(raw);return;
+        endSession();original(raw);return;
     }
     const auto sight=nativeTrackedPose(frame.nativePose,frame.headPose,optic.pose.rightEyepiece);
-    if(!valid(sight)){wasHeld=false;dwell.reset();original(raw);return;}
+    if(!valid(sight)){endSession();original(raw);return;}
     // GZ GrCamera uses +Z forward; the OpenXR optic uses -Z. Only this
     // native query receives private world/view matrices. The shared scene
     // camera, native projection, collision buffers and job ordering survive.
     const auto nativeCamera=compose(sight,Pose{{0,1,0,0},{}});
     alignas(16) std::array<unsigned char,0x520> localViewport{};
     alignas(16) std::array<unsigned char,0x70> localCamera{};
-    if(!copy(viewport,localViewport.data(),localViewport.size())||!copy(camera,localCamera.data(),localCamera.size())){
-        wasHeld=false;dwell.reset();original(raw);return;
+    if(!copy(saved->viewport,localViewport.data(),localViewport.size())||!copy(saved->camera,localCamera.data(),localCamera.size())){
+        endSession();original(raw);return;
     }
+    const GzReconSession next{owner,entity,pool,frame.activation};
+    const bool continuing=session.matches(next);
+    if(!continuing)endSession();
     const auto world=affine(nativeCamera),view=affine(inverse(nativeCamera));
     std::memcpy(localCamera.data()+0x30,world.data(),sizeof(world));
     std::memcpy(localViewport.data()+0x280,view.data(),sizeof(view));
     {
-        NativeScope restore(owner);
+        NativeScope restore{owner,*saved};
         *reinterpret_cast<uintptr_t*>(owner+0x7b0)=reinterpret_cast<uintptr_t>(localViewport.data());
         *reinterpret_cast<uintptr_t*>(owner+0x7b8)=reinterpret_cast<uintptr_t>(localCamera.data());
         *reinterpret_cast<uint8_t*>(owner+0x7a0)=1;
         *reinterpret_cast<uint8_t*>(owner+0x7a1)=1;
-        if(!wasHeld)*reinterpret_cast<uint8_t*>(owner+0x7d9)=1;
+        if(!continuing)*reinterpret_cast<uint8_t*>(owner+0x7d9)=1;
         // Native binocular zoom publishes its optical power to homing +780
         // (64abd0/64ad20). The query multiplies the base marking distance by
         // that power; use the same power that renders the physical lens.
@@ -139,23 +146,24 @@ void update(void* raw){
         std::memcpy(reinterpret_cast<void*>(owner+0x778),scanParameters.data(),sizeof(scanParameters));
         original(raw);
     }
-    // Publish query identity/freshness for the native mission-event job.
-    // Do not invoke the radio Candidate/Play events from a homing job.
-    {std::lock_guard guard(frameMutex);radioQuery={entity,frame.activation,wasHeld?now:0};}
+    if(pool!=get<uintptr_t>(image+0x1e687d0)){endSession();return;}
+    // Results belong to the preceding scan of the same camera activation.
+    // Preserve source time so a delayed job cannot renew a stale target.
+    if(continuing){std::lock_guard guard(frameMutex);radioQuery={entity,frame.activation,frame.sampleTime};}
     // The original job consumes completed native collision queries before
     // submitting its next pair. A new optical session discards eligibility
     // from the preceding camera; it never sets a visibility result to true.
-    const auto pool=get<uintptr_t>(image+0x1e687d0);
-    if(!pool){dwell.reset();return;}
     NativePoolLock lock(pool);
-    const auto count=get<uint32_t>(pool+0x800);
-    if(count>256){dwell.reset();return;}
+    uint32_t count{};
+    std::array<uintptr_t,256> records{};
+    if(!copy(pool+0x800,&count,sizeof(count))||count>records.size()
+       ||(count&&!copy(pool,records.data(),count*sizeof(uintptr_t)))){dwell.reset();return;}
     clearPolicy.scene(entity,pool);
-    if(!wasHeld||priorEntity!=entity||priorActivation!=frame.activation){
+    if(!continuing){
         using Clear=void(*)(void*,bool);
-        for(uint32_t i=0;i<count;++i)if(const auto record=get<uintptr_t>(pool+i*8))
+        for(uint32_t i=0;i<count;++i)if(const auto record=records[i])
             reinterpret_cast<Clear>(image+0xabb480)(reinterpret_cast<void*>(record),false);
-        wasHeld=true;priorEntity=entity;priorActivation=frame.activation;priorRecord=0;dwell.reset();
+        session=next;priorRecord=0;dwell.reset();
         consumed=frame.controllers.opticMarkSequence;
         consumedClear=frame.controllers.opticClearSequence;
         log("GZ physical optic native visibility query active");return;
@@ -169,17 +177,18 @@ void update(void* raw){
     const auto forward=rotate(sight.orientation,{0,0,-1});
     uintptr_t selected{},character{};uint16_t index{};float nearest=distance*power;
     using Marked=bool(*)(uintptr_t*,uint8_t);
+    GzReconPoints locations;
     for(uint32_t i=0;i<count;++i){
-        const auto record=get<uintptr_t>(pool+i*8);if(!record)continue;
+        const auto record=records[i];if(!record)continue;
         auto target=get<uintptr_t>(record+0x10);if(!target)continue;
         if(recordCharacters[i]!=target){recordCharacters[i]=target;clearPolicy.explicitMark(static_cast<uint16_t>(i));}
         const bool marked=reinterpret_cast<Marked>(image+0xab60e0)(&target,1)&&reinterpret_cast<Marked>(image+0xab60e0)(&target,2);
         if(clearing){if(!marked)continue;}
         else if(marked||(get<uint8_t>(record+0x48)&1)==0||(!requested&&!clearPolicy.automaticAllowed(static_cast<uint16_t>(i))))continue;
         const auto points=get<uintptr_t>(record+8);const auto size=get<uint32_t>(record);
-        if(!points||size>256)continue;
+        if(!locations.load(points,size,copy))continue;
         for(uint32_t j=0;j<size;++j){
-            const auto position=get<Vec3>(points+j*16);if(!valid(Pose{{},position}))continue;
+            const auto position=locations.values[j].position;if(!valid(Pose{{},position}))continue;
             const auto delta=position-sight.position;const float along=dot(delta,forward);
             if(along<1||along>=nearest)continue;
             const auto perpendicular=delta-forward*along;
@@ -193,7 +202,9 @@ void update(void* raw){
             // The native DisableMarker path accepts the handle's name and a
             // layer mask. It clears only the player's two acquired layers.
             using Clear=void(*)(uint64_t,uint8_t);
-            reinterpret_cast<Clear>(image+0xab4e60)(get<uint64_t>(character),3);
+            uint64_t name{};
+            if(!copy(character,&name,sizeof(name))||!name)return;
+            reinterpret_cast<Clear>(image+0xab4e60)(name,3);
             clearPolicy.clear(index);
             log("GZ physical optic native character clear index="+std::to_string(index));
         }
@@ -252,7 +263,8 @@ void updateIntelEvents(void* raw){
         // The same mission restriction and radio-busy checks precede the
         // native PlayButton event in GZ's binocular input action.
         const auto mission=get<uintptr_t>(image+0x1e1eb50);
-        if(request&&available&&mission&&!(get<uint32_t>(mission+0x150)&8)
+        uint32_t restrictions{};
+        if(request&&available&&target&&mission&&copy(mission+0x150,&restrictions,sizeof(restrictions))&&!(restrictions&8)
            &&reinterpret_cast<Check>(image+0xab7870)()){
             using Play=void(*)(uint64_t);
             reinterpret_cast<Play>(image+0xab7e20)(target);

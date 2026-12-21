@@ -213,7 +213,7 @@ void observeForearmBuffer(ID3D11Device* device,const D3D11_BUFFER_DESC* desc,con
             for(bool right:{false,true}){
             std::vector<Vec3> fitted;std::vector<std::array<uint16_t,2>> copies;
             ForearmCuffShading shading;
-            caps+=closeForearmCuffs(points,nativeIndices,closedIndices,mesh.lods,right,cut,&fitted,&copies,profile.elbow,&shading,nativePoints);
+            caps+=closeForearmCuffs(points,nativeIndices,closedIndices,mesh.lods,right,cut,&fitted,&copies,profile.elbow,&shading,nativePoints,mesh.lining);
             recessedCuffs+=shading.recessedLoops;
             if(fitted.size()!=points.size())return;
             std::memcpy(fittedPositions.data()+mesh.positions,fitted.data(),mesh.count*12);
@@ -228,13 +228,15 @@ void observeForearmBuffer(ID3D11Device* device,const D3D11_BUFFER_DESC* desc,con
                 const auto half=DirectX::PackedVector::XMConvertFloatToHalf;
                 const std::array<uint16_t,8> frame{half(n.x),half(n.y),half(n.z),half(1.f),half(t.x),half(t.y),half(t.z),half(1.f)};
                 std::memcpy(destination,frame.data(),16);
-                // One native fabric sample across the cap avoids drawing a
-                // stretched strip of the shoulder atlas over the cut end.
-                // All native UV sets on a cap use a single authored sample.
-                // The new lining preserves the rim's own native fabric UVs;
-                // only the closed inner surface uses the flat fabric sample.
-                if(std::abs(n.x)>.9999f)
+                if(mesh.lining==CuffLining::sna3&&mesh.stride==mesh.uv+4){
+                    const auto uv=sna3CuffUV(fitted[copy[0]],n,right);
+                    const std::array<uint16_t,2> packed{half(uv[0]),half(uv[1])};
+                    std::memcpy(destination+mesh.uv,packed.data(),sizeof(packed));
+                }else{
+                    // Other outfits retain the known single sample for all
+                    // UV sets. Joining unrelated atlas seams creates stripes.
                     std::memcpy(destination+mesh.uv,g.attributeBytes.data()+mesh.attributes+copies.front()[1]*mesh.stride+mesh.uv,mesh.stride-mesh.uv);
+                }
             }
             points=std::move(fitted);
             }

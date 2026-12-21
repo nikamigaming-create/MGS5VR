@@ -177,7 +177,8 @@ Pose nativeEyePose(Pose nativeHead,Pose sourceHead,Pose sourceEye,float units){
 bool readyEyePair(const std::array<EyeFrame,2>& eyes,uint64_t activation,uint64_t now,uint64_t maximumAgeMs){
     // Both images must be drawn from one native scene/tracking transaction.
     // Consecutive game frames, including alternating-eye rendering, are rejected.
-    if(!activation||!maximumAgeMs||maximumAgeMs>500||eyes[0].sourceSequence!=eyes[1].sourceSequence
+    if(!activation||!maximumAgeMs||maximumAgeMs>maximumDeliveryAgeMs||eyes[0].sourceSequence!=eyes[1].sourceSequence
+        ||eyes[0].delivery!=eyes[1].delivery||eyes[0].sampleTime!=eyes[1].sampleTime
         ||eyes[0].trackingSequence!=eyes[1].trackingSequence||eyes[0].magnification!=eyes[1].magnification)return false;
     for(size_t n=0;n<eyes.size();++n){const auto& e=eyes[n];
         if(!e.projected||!e.joined||e.eye!=n||!e.sourceSequence||e.activation!=activation
@@ -186,8 +187,30 @@ bool readyEyePair(const std::array<EyeFrame,2>& eyes,uint64_t activation,uint64_
     }
     return true;
 }
-bool AcceptedStereoFrame::accept(const std::array<EyeFrame,2>& eyes,uint64_t epoch,uint64_t activation,uint64_t now,uint64_t referenceEpoch){
-    if(!epoch||!readyEyePair(eyes,activation,now))return false;
+bool transferableEyePair(const std::array<EyeFrame,2>& eyes,uint64_t now){
+    const auto& left=eyes[0];
+    const bool tagged=left.delivery!=StereoDeliveryOwner{};
+    if(tagged&&(!left.delivery.complete()||!left.trackingSequence||!left.sampleTime))return false;
+    const auto age=tagged?maximumDeliveryAgeMs:freshEyeAgeMs;
+    return readyEyePair(eyes,left.activation,now,age);
+}
+bool AcceptedStereoFrame::canAccept(const std::array<EyeFrame,2>& eyes,uint64_t epoch,uint64_t activation,
+                                    uint64_t now,uint64_t referenceEpoch,StereoDeliveryOwner live) const {
+    if(!epoch||eyes[0].activation!=activation||!transferableEyePair(eyes,now))return false;
+    const auto& left=eyes[0];
+    const bool tagged=left.delivery!=StereoDeliveryOwner{};
+    // A busy GPU can make *every* correctly drawn pair miss the ordinary
+    // tracking deadline. A newer complete render may replace the stalled
+    // picture only while the same tracked player still owns the scene.
+    if(tagged&&(!live.complete()||left.delivery!=live||live.referenceEpoch!=referenceEpoch))return false;
+    if((tagged||eyes_[0].delivery.complete())&&epoch_==epoch&&eyes_[0].activation==activation&&referenceEpoch_==referenceEpoch
+       &&(left.sourceSequence<=eyes_[0].sourceSequence||left.sampleTime<eyes_[0].sampleTime
+          ||left.trackingSequence<eyes_[0].trackingSequence))return false;
+    return true;
+}
+bool AcceptedStereoFrame::accept(const std::array<EyeFrame,2>& eyes,uint64_t epoch,uint64_t activation,
+                                 uint64_t now,uint64_t referenceEpoch,StereoDeliveryOwner live){
+    if(!canAccept(eyes,epoch,activation,now,referenceEpoch,live))return false;
     eyes_=eyes;epoch_=epoch;referenceEpoch_=referenceEpoch;transitionAt_=0;transitionStarted_=false;return true;
 }
 bool AcceptedStereoFrame::presentable(uint64_t epoch,uint64_t activation,uint64_t now,uint64_t referenceEpoch) const {
@@ -209,6 +232,9 @@ bool AcceptedStereoFrame::transitionPresentable(uint64_t epoch,uint64_t activati
 Pose nativeTrackedPose(Pose nativeHead,Pose sourceHead,Pose trackedPose,float units){
     auto relative=compose(inverse(sourceHead),trackedPose);relative.position=relative.position*units;
     return compose(compose(nativeHead,Pose{{0,1,0,0},{}}),relative);
+}
+Pose trackingPoseFromNative(Pose nativeHead,Pose sourceHead,Pose nativeContact){
+    return compose(compose(sourceHead,Pose{{0,1,0,0},{}}),relativePose(nativeHead,nativeContact));
 }
 bool panelFacesBothEyes(Pose panel,const std::array<Pose,2>& eyes){
     if(!valid(panel))return false;

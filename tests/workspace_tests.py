@@ -85,6 +85,66 @@ class WorkspaceTests(unittest.TestCase):
         self.checker_mock = self.checker.start()
         self.addCleanup(self.checker.stop)
 
+    def gz_fixture(self):
+        game = self.root / "Ground Zeroes"
+        shutil.copytree(self.game, game)
+        exe = game / "MgsGroundZeroes.exe"
+        (game / "mgsvtpp.exe").rename(exe)
+        exe.write_bytes(b"GZ fixture")
+        record = workspace.read_json(game / "mgs5vr-install.json")
+        record.update(game_dir=str(game), game_executable=exe.name, game_sha256=workspace.digest(exe))
+        workspace.write_json(game / "mgs5vr-install.json", record)
+        profile = {"sha256": record["game_sha256"], "capabilities": {"tracked_player_rig": True},
+                   "owned_optics": {}}
+        for index in range(5):
+            name = f"retail-assets/optic-{index}"
+            (game / name).parent.mkdir(exist_ok=True)
+            (game / name).write_bytes(bytes([index]))
+            profile["owned_optics"][name] = workspace.digest(game / name)
+        manifest = workspace.read_json(self.dev / "BUILD.json")
+        for name, data in (("profiles/gz-1.0.0.5.json", profile),
+                           ("tools/pouch-assets.json", {"tpp-only": "invalid"}),
+                           ("tools/install-cabin-actors.ps1", {})):
+            workspace.write_json(self.dev / name, data)
+            manifest["files"][name] = workspace.digest(self.dev / name)
+        workspace.write_json(self.dev / "BUILD.json", manifest)
+        return game
+
+    def test_gz_deploy_isolated_from_tpp_and_idempotent(self):
+        gz = self.gz_fixture()
+        original = dict(self.value)
+        workspace.deploy(self.value, build=self.dev, gz_dir=gz)
+        self.inventory_mock.assert_called_once_with(gz=True)
+        self.assertEqual(self.value, original)
+        self.assertFalse(workspace.SETTINGS.exists())
+        self.assertEqual(self.old, {p.name: p.read_bytes() for p in self.game.iterdir()})
+        for name in ("mgs5vr.ini", "mgs5vr-controls.ini"):
+            self.assertEqual((gz / name).read_bytes(), self.old[name])
+        for name in workspace.BINARIES:
+            self.assertEqual((gz / name).read_bytes(), (self.dev / name).read_bytes())
+        before = (gz / "mgs5vr-install.json").read_bytes()
+        workspace.deploy(self.value, build=self.dev, gz_dir=gz)
+        self.assertEqual(before, (gz / "mgs5vr-install.json").read_bytes())
+        self.assertTrue(all("--check" in call.args[0] for call in self.checker_mock.call_args_list))
+
+    def test_gz_refuses_wrong_slot_live_game_modified_and_incomplete_optics(self):
+        gz = self.gz_fixture()
+        with self.assertRaisesRegex(ValueError, "lacks the Ground Zeroes profile"):
+            workspace.deploy(self.value, build=self.play, gz_dir=gz)
+        self.inventory_mock.return_value = [{"ProcessId": 1}]
+        with self.assertRaisesRegex(ValueError, "Close MGSV"):
+            workspace.deploy(self.value, build=self.dev, gz_dir=gz)
+        self.inventory_mock.return_value = []
+        model = gz / "retail-assets/optic-0"
+        model.write_bytes(b"personal")
+        with self.assertRaisesRegex(ValueError, "modified owned asset"):
+            workspace.deploy(self.value, build=self.dev, gz_dir=gz)
+        self.assertEqual(model.read_bytes(), b"personal")
+        model.unlink()
+        with self.assertRaisesRegex(ValueError, "import did not verify"):
+            workspace.deploy(self.value, build=self.dev, gz_dir=gz)
+        self.assertEqual((gz / "dinput8.dll").read_bytes(), self.old["dinput8.dll"])
+
     def test_update_preserves_personal_files_and_records_actual_binary(self):
         workspace.deploy(self.value)
         record = workspace.read_json(self.game / "mgs5vr-install.json")

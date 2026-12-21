@@ -3,6 +3,8 @@
 #include "cover_probe.hpp"
 
 namespace mgs5vr {
+// A valid miss leaves hit empty. Used by player interactions on native game jobs.
+bool fieldSurface(Vec3 origin,Vec3 end,std::optional<Vec3>& hit);
 struct OpticWaypoint {Vec3 position{};uint8_t letter{};uint16_t actor{0xffff};};
 struct OpticWaypoints {
     std::array<OpticWaypoint,128> points{}; // Letter zero denotes a native marked person.

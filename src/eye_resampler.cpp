@@ -13,16 +13,16 @@ V vertex(uint id:SV_VertexID){
     V o;o.uv=float2((id<<1)&2,id&2);
     o.p=float4(o.uv*float2(2,-2)+float2(-1,1),0,1);return o;
 }
-Texture2D image:register(t0);SamplerState linearClamp:register(s0);
+Texture2DArray image:register(t0);SamplerState linearClamp:register(s0);
 cbuffer Filter:register(b0){float2 step;float2 padding;};
 float4 blurred(float2 uv){float4 sum=0;for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x)
-    sum+=image.SampleLevel(linearClamp,uv+float2(x,y)*step,0)*(x==0?2:1)*(y==0?2:1);return float4(sum.rgb*.75/16,sum.a/16);}
-float4 pixelLinear(V v):SV_TARGET{return image.SampleLevel(linearClamp,v.uv,0);}
+    sum+=image.SampleLevel(linearClamp,float3(uv+float2(x,y)*step,0),0)*(x==0?2:1)*(y==0?2:1);return float4(sum.rgb*.75/16,sum.a/16);}
+float4 pixelLinear(V v):SV_TARGET{return image.SampleLevel(linearClamp,float3(v.uv,0),0);}
 float4 pixelBlurLinear(V v):SV_TARGET{return blurred(v.uv);}
 float4 pixelBlurEncoded(V v):SV_TARGET{float4 c=blurred(v.uv);
     c.rgb=c.rgb<=0.0031308?c.rgb*12.92:1.055*pow(max(c.rgb,0),1.0/2.4)-0.055;return c;}
 float4 pixelEncoded(V v):SV_TARGET{
-    float4 c=image.SampleLevel(linearClamp,v.uv,0);
+    float4 c=pixelLinear(v);
     c.rgb=c.rgb<=0.0031308?c.rgb*12.92:1.055*pow(max(c.rgb,0),1.0/2.4)-0.055;return c;
 }
 )";
@@ -65,14 +65,23 @@ void EyeResampler::copy(ID3D11DeviceContext* context,ID3D11Texture2D* source,uns
         ||(bgra(desc.Format)?!bgra(target.Format):!rgba(target.Format)))
         throw std::invalid_argument("Unsupported XR resampling image format or slice");
     if(device_.Get()!=device.Get())initialize(device.Get());
-    if(!source_||desc.Width!=sourceDesc_.Width||desc.Height!=sourceDesc_.Height||desc.Format!=sourceDesc_.Format){
+    D3D11_SHADER_RESOURCE_VIEW_DESC inputView{};
+    inputView.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+    inputView.Texture2DArray.MipLevels=inputView.Texture2DArray.ArraySize=1;
+    inputView.Format=bgra(desc.Format)?DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    const bool direct=(desc.BindFlags&D3D11_BIND_SHADER_RESOURCE)&&desc.Format==inputView.Format;
+    if(direct){
+        if(directSource_.Get()!=source||directSlice_!=slice||!directImage_){
+            inputView.Texture2DArray.FirstArraySlice=slice;
+            checkHr(device->CreateShaderResourceView(source,&inputView,directImage_.ReleaseAndGetAddressOf()),"View XR source eye");
+            directSource_=source;directSlice_=slice;
+        }
+    }else if(!source_||desc.Width!=sourceDesc_.Width||desc.Height!=sourceDesc_.Height||desc.Format!=sourceDesc_.Format){
         auto copy=desc;copy.MipLevels=copy.ArraySize=1;copy.SampleDesc={1,0};copy.Usage=D3D11_USAGE_DEFAULT;
         copy.CPUAccessFlags=copy.MiscFlags=0;copy.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         copy.Format=bgra(desc.Format)?DXGI_FORMAT_B8G8R8A8_TYPELESS:DXGI_FORMAT_R8G8B8A8_TYPELESS;
         checkHr(device->CreateTexture2D(&copy,nullptr,source_.ReleaseAndGetAddressOf()),"Create XR resampling source");
-        D3D11_SHADER_RESOURCE_VIEW_DESC view{};view.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;view.Texture2D.MipLevels=1;
-        view.Format=bgra(desc.Format)?DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-        checkHr(device->CreateShaderResourceView(source_.Get(),&view,image_.ReleaseAndGetAddressOf()),"Decode XR source pixels");sourceDesc_=desc;
+        checkHr(device->CreateShaderResourceView(source_.Get(),&inputView,image_.ReleaseAndGetAddressOf()),"Decode XR source pixels");sourceDesc_=desc;
     }
     auto found=std::find_if(targets_.begin(),targets_.end(),[&](const auto& t){return t.image.Get()==destination;});
     if(found==targets_.end()){
@@ -84,7 +93,7 @@ void EyeResampler::copy(ID3D11DeviceContext* context,ID3D11Texture2D* source,uns
         checkHr(device->CreateRenderTargetView(destination,&view,&output.view),"Create XR resampling output");
         targets_.push_back(std::move(output));found=targets_.end()-1;
     }
-    context->CopySubresourceRegion(source_.Get(),0,0,0,0,source,D3D11CalcSubresource(0,slice,desc.MipLevels),nullptr);
+    if(!direct)context->CopySubresourceRegion(source_.Get(),0,0,0,0,source,D3D11CalcSubresource(0,slice,desc.MipLevels),nullptr);
     auto* output=found->view.Get();context->OMSetRenderTargets(1,&output,nullptr);
     context->OMSetDepthStencilState(depth_.Get(),0);context->OMSetBlendState(nullptr,nullptr,0xffffffffu);
     const D3D11_VIEWPORT viewport{0,0,static_cast<float>(target.Width),static_cast<float>(target.Height),0,1};
@@ -94,7 +103,7 @@ void EyeResampler::copy(ID3D11DeviceContext* context,ID3D11Texture2D* source,uns
     if(blur){const std::array<float,4> filter{5.f/target.Width,5.f/target.Height,0,0};
         context->UpdateSubresource(filter_.Get(),0,nullptr,filter.data(),0,0);auto* buffer=filter_.Get();context->PSSetConstantBuffers(0,1,&buffer);}
     context->PSSetShader(blur?(found->encoded?blurEncoded_.Get():blurLinear_.Get()):(found->encoded?encoded_.Get():linear_.Get()),nullptr,0);
-    auto* image=image_.Get();auto* sampler=sampler_.Get();context->PSSetShaderResources(0,1,&image);context->PSSetSamplers(0,1,&sampler);
+    auto* image=direct?directImage_.Get():image_.Get();auto* sampler=sampler_.Get();context->PSSetShaderResources(0,1,&image);context->PSSetSamplers(0,1,&sampler);
     context->Draw(3,0);
     image=nullptr;context->PSSetShaderResources(0,1,&image);context->OMSetRenderTargets(0,nullptr,nullptr);
 }

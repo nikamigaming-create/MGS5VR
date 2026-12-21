@@ -1,4 +1,239 @@
-# Release execution plan — 26 October 2026
+# Release execution plan
+
+## 1.0 decision and order of work — 21 December 2026
+
+Use the [scope and feature inventory](STATUS.md). This section sets the next
+action. Dated sections below describe their own builds, including older film,
+prototype and simulator work.
+
+**Next test build** — Compare the [nightly](NIGHTLIES.md) source commit with
+the local development manifest. Follow the [Field Kit handoff](CURRENT.md)
+with independent switches, both stock shortcuts and ordinary wrist popups.
+For a last-round reload, record loaded plus spare before and after, the
+action stroke and the first shot back on target. Check a gentle pocket
+selection and a swinging release separately. Record the outfit, exact
+weapon and magazine, runtime and first failed contact in either eye.
+
+**Next play sessions** — Check Ground Zeroes below and use Play-Dev for TPP
+on wired Quest Link with saved bindings. Each game must pass independently.
+Start with the simplest normal path that crosses all five blocked gates.
+Keep the build identity, runtime period, outfit, save context and first failing
+transition with the report. Stop at a progression failure and preserve the save.
+
+Use the [December simulator observations](FREE_PLAY_ACCEPTANCE.json) as the
+baseline for the [repair batch](FIELD_FIXES.md). Verify the installed DLL
+against the development manifest first. Verify that the first native Present
+and the startup resize return with Steam running in both titles. Check the first live view and two
+separate handheld map closes in GZ, then the Continue-to-ACC handoff in TPP.
+Record pending menu frames, empty
+submissions, delayed pairs and longest image age alongside new pairs per
+second. Zero empty submissions alone missed a black loading panel in GZ.
+At the title, switch between the
+rack and native panel with an input held. Check both hands at the carrier
+(including left-hand aisle reach and flipped Side-B cassettes), fingertip
+and trigger eject, then choose Continue once. In the cabin, walk the aisle,
+snap/smooth turn, recenter, lean at a wall (including with Pause/iDroid
+open), check pinned wall prints and marker/keyboard cleanup on paper release.
+In the field, check left-hand Item pouches while holding a right-hand weapon,
+pouch/holster 1-second grace grabs, arms-only hip camera, chest binoculars
+with iDroid, and GZ wrist equipment picker browsing. Confirm that an
+interrupted grip cannot select a tape or leave the camera frozen.
+
+On TPP development `14b492060c1e`, compare the outfitter's actual weapons,
+attachments and occupied pocket IDs with the first field view. Look down
+with real upper-body tracking, standing and crouched. Check the thigh shell
+with a rail light and an extended magazine. Watch whether the sleeve hides
+the grip during a normal reach. Check the same locations after recentering
+and with tracking unavailable. Retain the wrist picker throughout.
+
+Keep the player's saved settings. Check the normal left Grip + B shortcut,
+then try [manual reload](CONTROLS.md#manual-reloading-in-the-phantom-pain)
+on a compatible assembly in a safe free-play area. Move the pouch by its
+yellow tab, release, turn and reach back for the spare. Feel for one seating
+pulse. Compare a partial magazine with an empty one in mode 1, then cycle
+every change in mode 2. Verify both eyes during the native animation, the
+left cuff count and the next shot. For a top-up, verify that the loaded
+count rises without an increase in total. After the last shot, check the
+striped pouch and attempt one trigger press before chambering. The native
+counter can refill early. Verify the first shot after cycling and confirm
+there is no second reload. Include a missed insertion, a cancelled
+draw and an interrupted reload. Record the receiver, magazine, attachments
+and first bad transition for each exception. Restore the original settings.
+
+During departure, check the interval between the outfitter closing and
+the loading tip. Verify the normal fade in both eyes, no lingering deck or
+camera labels, and a readable tip before confirming. The simulator stopped
+at a uniform left frame on this build. A subsequent check confirmed the
+prompt and the landing in both eyes.
+
+1. **Cabin to sortie** — Check both eyes at idle and after tracking returns.
+   Watch the left cuff and articulated hand together as the first FOB
+   notice takes control. Check
+   the left-hand iDroid while moving, verify contact and screen together,
+   navigate each of the four Development windows and Back without purchasing.
+   Read the current selection after each notice and wait for native loading.
+   The last selected Development row persists across visits.
+   Stow with one Menu tap, wait for the panel to stay closed, then reopen
+   with a separate tap. Also check immediate reopening after Back.
+   Follow native notices and any available forced
+   guide through to control return. A completed save cannot clear an unfinished
+   lesson. Idle blackout and Development lockup are still open release-priority
+   reports outside the five automatic gates. FP13 free roam and FP14 preview
+   have scoped resolutions.
+2. **Flight to field** — Check new stereo pairs, repeats and longest stall
+   against the active runtime period in cabin, transit and combat. Keep the
+   1280 × 720 preview and runtime eye recommendation. Compare the leather
+   jacket standing and crouched, draw and return the sidearm, reach across
+   the head, crawl, lose and regain tracking. Check both body modes, wrist
+   HUD and left-hand map after recovery. Preserve native leg lengths.
+3. **Objective to next scene** — Play a naturally available mission through
+   recon, combat, objective, exit and next controllable scene. Include ordinary
+   save/resume. Record the mission code and any unavailable steps. Continue
+   through the [51-entry ledger](MISSION_ACCEPTANCE.json) by mission and
+   variant. Keep debug jumps and free-roam evidence separate.
+
+### Ground Zeroes
+
+Use the checked Field Kit with `MgsGroundZeroes.exe` and Meta Link. Local
+development updates use `python tools/workspace.py deploy --slot dev --gz-dir "<GZ folder>"`
+after normal installation. Keep the native canvas and verify preview and both
+submitted eyes separately. Launch from the real title, use the native save,
+and check control through objective, checkpoints, failure/retry, extraction,
+results and return to the selector. Record Normal and Hard independently.
+The [PC mission inventory](https://steamcommunity.com/app/311340/discussions/0/530649887217181827/)
+is separate from the 51 TPP entries. Preserve native unlocks.
+
+First revisit the night overlook on wired Link. Open the handheld map, stow it, then
+reopen it and move the hand before the second close. Check for empty
+submissions around both closes. Check binocular pickup, zoom, radio and a
+single deliberate clear, then repeat during movement. Inspect the weapon
+raise and lower for missing frames, with the same player and after a scene
+change. Read the left wrist before firing, verify the impact and spent
+round, reload and check the magazine and reserve again. The simulator
+showed 30 rounds falling to 29 on `2a39be36900d`. Impact and reload
+remain open. Compare the native frame period, new pairs, repeats, empty frames and
+longest image age with the optic stowed and equipped. Continue to the rescue
+and extraction. A startup, a guard interaction or a Pause cycle covers only
+that step.
+
+| Operation | Interaction to include | Normal | Hard |
+| --- | --- | --- | --- |
+| Ground Zeroes | Physical recon, radio, map, rescue, carry and helicopter extraction | Open | Open |
+| Eliminate the Renegade Threat | Moving targets, marking, weapon sights and recovery | Open | Open |
+| Intel Operative Rescue | Helicopter aim, scripted transitions and moving fire | Open | Open |
+| Classified Intel Acquisition | Guard contact, prompts and item recovery | Open | Open |
+| Destroy the Anti-Air Emplacements | Explosives, vehicles and escape | Open | Open |
+| Déjà Vu | Scene recognition, camera changes and quiz controls | Open | Open |
+| Jamais Vu | Alternate player model, binocular identification and combat | Open | Open |
+
+For all operations, review hand and weapon visibility, reload, light and dark
+optics, hand zoom, exposed and occluded marking, terrain markers, enemy label
+preference, glow, wrist information, Pause and left-hand map stow/reopen.
+Verify the GZ material path separately. TPP-specific prosthetic and buddy
+features do not apply to GZ. No operation inherits another game's result.
+
+### Shared release criteria
+
+**Fix order** — First address loss of picture, input, progress or reliable
+frame delivery. Then address obstructed reach and the partial FP04, FP11 and
+FP15 paths. At an intact mortar verify the operating prompt and native action
+before aim. Obtain the exact terrain and light conditions for FP16 and FP18.
+Group reproduced failures with adjacent interactions for one build per batch.
+Use the combined review table below for detail. Avoid per-case simulator loops.
+
+**Code hygiene** — Reconcile the working tree before tagging. The December 11
+checked source included uncommitted code, tests and assets beyond `7152d0a`.
+Review the new files alongside their callers and build/import recipes and
+verify the intended committed tree builds without local-only dependencies.
+Keep new edits narrow. In particular, separate body-draw ownership from
+`controller_rig.cpp` and tracking recovery from `xr_runtime.cpp` only when
+touching those paths with regression coverage. Keep native lifetime and frame
+ordering intact. No wholesale renderer or rig rewrite is a release requirement.
+
+**Exit decision** — Resolve all five catalog blocks (arm rig, iDroid mount,
+lifecycle and guides, frame pacing), reconcile the two open release-priority
+reports, and review each pending family against [acceptance requirements](ACCEPTANCE.md).
+Require the campaign record, continuous both-eye review and physical acceptance
+for the claimed scope. Use the existing duration and repetition rules below.
+Run the checked build, installer and clean update checks on the intended
+source. `python -B tools/regression_catalog.py --release` rejects explicit
+blocks only. A green result alone cannot certify 1.0. Nightly exceptions
+do not authorize a stable release or promotion of the published pin.
+
+## Historical execution notes — November 2026
+
+### Body gear — November 29
+
+Use the same leather-jacket sortie for field fit comparisons. Resolve jacket and shoulder intrusion while standing and at steep crouched hip angles and test physical reach and haptics on wired Quest Link. The normal crouched downward view and the handoff to the Geist P3 have been reviewed in both simulator eyes. Resolve other outfit mounting points and new gear families against their own models and sortie views. [Body gear plan](BODY_GEAR_PLAN.md)
+
+The November 21 cassette performance remains at the reboot checkpoint in [CURRENT.md](CURRENT.md). Keep the near-edge left-hand pickup and aisle-side viewpoint for the next take.
+
+### Checked title transition and tracked rig — 21 November 2026
+
+On installed development `575b896f54be`, the four default draws selected the expected native slots. Both a grade-two stun grenade and an empty magazine launched on grip release in Afghanistan. Check their actual landing positions and guard responses, then inspect the picked-up rifle and sights through motion. Physical calibration fit remains open. Resolve the movable debris owner and match the native carry action to the selected downed actor before extending the glove to them.
+
+Two distinct Golden Crescent locators completed remote native harvest on `5f976a1605a1`. On `aa670674f687` a hip grab selected a native stun grenade without an observed hand-directed launch. Shoulder carry needs the selected downed actor to become Snake's actual carried actor. Loose debris needs the movable physics owner and a native impact notice at its landing position.
+
+The side-entry replay on `2a3a528ace7b` aligned the mounted gun and view within 0.01°. Mortar 002 reached the selected position but failed to enter on Interact. Identify the visible operating prompt and native mounted action before testing its aim. The field throw case now requires a change from the starting firearm and a game launch using the measured hand release.
+
+Check a grenade and an empty magazine individually after the revised hand release, including a guard investigating the magazine impact. Confirm a dropped weapon swaps through the native equipment path and that a movable prop lands at the position its impact reports to the guard.
+
+Development `871ad607d6e2` completed the title-to-cabin check at 2960×3220 with zero empty submissions. On `8e4fdc46e343`, the Afghanistan sortie, cover entry/slide/exit and crouched machine-gun handling through firing and dismount were exercised in game. The later side-entry result is recorded above. The exact Rocket Arm trigger frame and impact remain open. Mortar HUD-off placement, physical IOBT/dropout and prone shadows, and mission progression still require play. [Field reports](FIELD_FIXES.md) and [mission acceptance](MISSION_ACCEPTANCE.json)
+
+### Coco's remote camera and crawl follow-up — 21 November 2026
+
+Development `6faeb8d8db6c` has checked remote-camera isolation and the crawl
+visibility guard, with live simulator flight and posture coverage. The
+exposed and obscured binocular samples on the prior candidate exercise the
+same marker logic. Remaining cases include physical IOBT/crawl shadows,
+weapon pickup jitter, explicit solid-wall marking, Rocket launch alignment
+and exhaust, mounted entry and HUD-off aim, ladder alignment, the yellow
+filter, and the unsolicited rock turn. The two-size helicopter comparison
+reproduced a GPU scene budget overrun at the larger size. Keep the existing
+render profile for the checked build. [Full report list](FIELD_FIXES.md)
+
+### Coco's checked field candidate — 20 November 2026
+
+The 20 November candidate was `7e9729b4376a`. Flat crouch and standing
+release and one fixed-heading ridge ascent are measured in game. Check the
+physical controller release and the reported unsolicited turn. Confirm a
+visible actor and explicit occluded marking, prone support through motion,
+and tracked full-body-off crawl shadow. Remaining priority fixtures are
+mounted entry and HUD-off mortar aim, ladder grab, Rocket Arm launch and
+crowded wrist camera, the yellow scene, a picked-up rifle, and comparable
+frame cadence at two per-eye sizes. [Full report list](FIELD_FIXES.md)
+
+### Coco’s movement follow-up — 20 November 2026
+
+Native direct and processed sticks are neutral during residual motion.
+Identify the local locomotion contribution before the character controller
+combines it with gravity and collision. Compare a matched flat crouch pulse
+through release and reverse-direction samples on flat and steep ground.
+The ridge near `(33.5, 329.3, 255.9)` gives a fixture for the native body turn
+on reversal while the view holds its heading. The reported unsolicited turn,
+ladder offset and yellow-filter locations are still open. Test the off-axis
+binocular wall case and the other open reports in [FIELD_FIXES.md](FIELD_FIXES.md).
+Batch repairs with in-game evidence into one checked development build.
+
+### Phantom Pain body tracking and Coco feedback — 20 November 2026
+
+On the checked development build, verify standing and seated shoulder turns,
+elbow motion at fixed grips, crouch-to-crawl and recovery in both eyes. Check
+the full native shadow with Full Body off and while crawling. Include tracking
+loss/recovery, a two-handed rifle and the left iDroid. Then prioritize Coco’s
+movement reports and the actual mounted-entry alignment. The full list and
+current repair status are in [FIELD_FIXES.md](FIELD_FIXES.md).
+
+### Cabin handling next action — 18 November 2026
+
+The right-hand title pull, catch, lift and release have a scoped simulator
+observation with partial sleeve occlusion. Review the left hand and ACC, and
+check that a distant cassette stays inert until it is guided
+and released into the carrier. Check floor recovery, direct camera and marker
+use, a loose and pinned print, and a close native rat scoop, grip and floor
+release. Evaluate reachable hand contact and pose changes on wired Quest Link.
+Confirm any remaining furniture contact problem at its actual fixture before
+extending the collision model.
 
 ### Persistent resume next action — 11 November 2026
 

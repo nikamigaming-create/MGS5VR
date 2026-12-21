@@ -6,6 +6,25 @@
 #include <atomic>
 
 namespace mgs5vr {
+namespace {
+// The six *visible* rows on the English retail title were observed alongside
+// the native action IDs. ID 5 in that layout is the GZ import, not Online.
+// Never infer either ambiguous action from its row in an unknown table.
+uint8_t actionForTape(const OpeningNativeFocus& focus,int tape) noexcept {
+    constexpr std::array<uint8_t,6> retail{2,5,6,4,7,8};
+    constexpr std::array<uint8_t,6> alternate{2,3,5,4,7,8};
+    if(tape<0||tape>=static_cast<int>(retail.size()))return 0;
+    if(tape!=1&&tape!=2)return retail[tape];
+    if(focus.count!=retail.size())return 0;
+    if(std::equal(retail.begin(),retail.end(),focus.actions.begin()))return retail[tape];
+    if(std::equal(alternate.begin(),alternate.end(),focus.actions.begin()))return alternate[tape];
+    return 0;
+}
+bool directTape(int tape) noexcept {
+    return tape==static_cast<int>(OpeningTapeAction::continueGame)
+        ||tape==static_cast<int>(OpeningTapeAction::options);
+}
+}
 
 std::array<Vec3,7> openingPropOffsets() noexcept {
     // The native title camera's LOCAL basis is also the physical cabin basis.
@@ -56,29 +75,46 @@ bool openingPropsAvailable() noexcept {
     }catch(...){return false;}
 }
 
-void OpeningSelector::reset() noexcept {
+void OpeningSelector::cancelRoute() noexcept {
+    cancelled_=true;
     phase_=Phase::idle;
     target_=-1;
+    targetAction_=0;
     confirmUntil_=0;
-    routeUntil_=pulseUntil_=0;direction_=OpeningPulse::none;
+    routeUntil_=pulseUntil_=focusLostAt_=0;direction_=OpeningPulse::none;
+}
+
+void OpeningSelector::reset() noexcept {
+    cancelRoute();
+    cancelled_=false;
     initialized_=false;
     origin_={};
     props_.reset();
 }
 
 OpeningSelectorFrame OpeningSelector::update(bool title,bool assetsAvailable,bool dogAvailable,Pose head,
-    const std::array<TrackedHand,2>& hands,uint64_t now,std::optional<Pose> anchoredOrigin,OpeningNativeFocus focus,CabinLayout layout){
+    const std::array<TrackedHand,2>& hands,uint64_t now,std::optional<Pose> anchoredOrigin,
+    OpeningNativeFocus focus,CabinLayout layout,const CabinPullInput& pull,const CabinTapeContacts& contacts){
     OpeningSelectorFrame frame{};
     if(!title||!assetsAvailable){
-        // Remember a held trigger while disabled so re-entering the title
-        // cannot turn an old controller hold into a new native action.
         reset();
         return frame;
     }
-    if(!valid(head))return frame;
+    if(!valid(head)){cancelRoute();return frame;}
+    if(!focus.ready||focus.count>focus.actions.size()||focus.row>=focus.count){
+        focus={};
+        if(phase_!=Phase::idle){
+            frame.blocked=true;
+            cancelRoute();
+        }else if(!focusLostAt_){
+            focusLostAt_=now;
+        }else if(now>=focusLostAt_&&now-focusLostAt_>=250){
+            cancelRoute();
+        }
+    }else focusLostAt_=0;
     if(!initialized_){
         initialized_=true;
-        origin_=head;
+        origin_=uprightOrigin(head);
     }
     if(anchoredOrigin&&valid(*anchoredOrigin))origin_=*anchoredOrigin;
     frame.active=true;
@@ -95,40 +131,53 @@ OpeningSelectorFrame OpeningSelector::update(bool title,bool assetsAvailable,boo
     for(size_t side=0;side<2;++side){const auto& hand=hands[side];
         cabinHands[side]={compose(inverse(origin_),hand.grip),hand.gripTracked,hand.squeeze,hand.trigger,
             compose(inverse(origin_),Pose{{},hand.indexTip}).position,hand.indexTipTracked};}
-    frame.bench=props_.update(cabinHands,now,layout);
+    frame.bench=props_.update(cabinHands,now,layout,pull,contacts,phase_==Phase::armed);
+    if(frame.bench.inserted<0)cancelled_=false;
     const int hovered=frame.bench.hovered;
     if(phase_==Phase::idle&&frame.bench.activated>=0){
         const int inserted=frame.bench.activated;
-        constexpr std::array<uint8_t,6> nativeActions{2,3,5,4,7,8};
-        if(!focus.ready||std::find(focus.actions.begin(),focus.actions.begin()+focus.count,nativeActions[inserted])
+        const auto code=actionForTape(focus,inserted);
+        if(cancelled_||!focus.ready||!code||std::find(focus.actions.begin(),focus.actions.begin()+focus.count,code)
            ==focus.actions.begin()+focus.count){
-            frame.blocked=true;
+            frame.bench.blocked=frame.blocked=true;
             frame.selection=inserted;
             frame.action=static_cast<OpeningTapeAction>(inserted);
             return frame;
         }
-        target_=inserted;
-        // Hold the native confirm long enough to cross at least one full
-        // simulator/native input transaction, but never long enough to
-        // become a second menu selection if the save-data prompt appears.
-        phase_=Phase::navigate;routeUntil_=now+5000;
+        target_=inserted;targetAction_=code;
+        // Import, Online, Delete and Quit are never executed by dropping a
+        // tape. A fresh press on PLAY asks to see that choice on the native
+        // panel. The game's own confirmation remains entirely user-driven.
+        phase_=directTape(inserted)?Phase::navigate:Phase::armed;
+        routeUntil_=now+5000;
     }
 
-    if(phase_!=Phase::idle&&phase_!=Phase::confirm){
-        constexpr std::array<uint8_t,6> nativeActions{2,3,5,4,7,8};
-        if(!focus.ready||now>=routeUntil_||frame.bench.inserted!=target_){
-            frame.blocked=true;phase_=Phase::idle;target_=-1;
+    if(phase_!=Phase::idle&&(frame.bench.inserted!=target_||!focus.ready
+        ||actionForTape(focus,target_)!=targetAction_)){
+        frame.blocked=true;cancelRoute();
+    }
+    if(phase_==Phase::armed){
+        frame.bench.playReady=true;
+        if(frame.bench.playPressed){
+            phase_=Phase::navigate;routeUntil_=now+5000;
+            frame.bench.playReady=false;
+        }
+    }
+    if(phase_==Phase::navigate||phase_==Phase::release){
+        if(now>=routeUntil_||frame.bench.inserted!=target_){
+            frame.blocked=true;cancelRoute();
         }else if(phase_==Phase::release){
             // Let the native input see a release, and observe the resulting
-            // focus before generating another edge. Never count guessed rows.
-            if(now>=pulseUntil_+140&&focus.row!=priorRow_)phase_=Phase::navigate;
+            // focus before generating another edge. Retry if a pulse was missed.
+            if(now>=pulseUntil_+140&&(focus.row!=priorRow_||now>=pulseUntil_+400))phase_=Phase::navigate;
         }else if(pulseUntil_&&now<pulseUntil_)frame.pulse=direction_;
         else {
             const auto end=focus.actions.begin()+focus.count;
-            const auto desired=std::find(focus.actions.begin(),end,nativeActions[target_]);
-            if(desired==end){frame.blocked=true;phase_=Phase::idle;target_=-1;}
+            const auto desired=std::find(focus.actions.begin(),end,targetAction_);
+            if(desired==end){frame.blocked=true;cancelRoute();}
             else if(focus.row==static_cast<size_t>(desired-focus.actions.begin())){
-                phase_=Phase::confirm;confirmUntil_=now+160;
+                if(directTape(target_)){phase_=Phase::confirm;confirmUntil_=now+160;}
+                else {frame.showNativeChoice=true;cancelRoute();}
             }else{
                 priorRow_=focus.row;direction_=focus.row<desired-focus.actions.begin()?OpeningPulse::down:OpeningPulse::up;
                 pulseUntil_=now+80;frame.pulse=direction_;phase_=Phase::release;
@@ -140,21 +189,23 @@ OpeningSelectorFrame OpeningSelector::update(bool title,bool assetsAvailable,boo
     frame.selection=phase_==Phase::idle?hovered:target_;
     if(frame.selection>=0)frame.action=static_cast<OpeningTapeAction>(frame.selection);
     if(phase_==Phase::confirm){
-        constexpr std::array<uint8_t,6> nativeActions{2,3,5,4,7,8};
-        if(now<confirmUntil_&&focus.ready&&focus.actions[focus.row]==nativeActions[target_]
+        if(now<confirmUntil_&&focus.ready&&focus.actions[focus.row]==targetAction_
            &&frame.bench.inserted==target_)frame.pulse=OpeningPulse::confirm;
-        else {phase_=Phase::idle;target_=-1;confirmUntil_=0;}
+        else cancelRoute();
     }
+    frame.bench.blocked=frame.bench.inserted>=0&&cancelled_&&phase_==Phase::idle;
     return frame;
 }
 
 OpeningSelectorFrame OpeningSelector::updateCabin(bool active,Pose head,
-    const std::array<TrackedHand,2>& hands,uint64_t now,std::optional<Pose> anchoredOrigin,CabinLayout layout){
+    const std::array<TrackedHand,2>& hands,uint64_t now,std::optional<Pose> anchoredOrigin,CabinLayout layout,
+    const CabinPullInput& pull,const CabinTapeContacts& contacts){
     OpeningSelectorFrame frame{};
+    cancelRoute();
     if(!active||!valid(head))return frame;
     if(!initialized_){
         initialized_=true;
-        origin_=head;
+        origin_=uprightOrigin(head);
     }
     frame.cabinActive=true;
     if(anchoredOrigin&&valid(*anchoredOrigin))origin_=*anchoredOrigin;
@@ -163,7 +214,7 @@ OpeningSelectorFrame OpeningSelector::updateCabin(bool active,Pose head,
     for(size_t side=0;side<2;++side){const auto& hand=hands[side];
         cabinHands[side]={compose(inverse(origin_),hand.grip),hand.gripTracked,hand.squeeze,hand.trigger,
             compose(inverse(origin_),Pose{{},hand.indexTip}).position,hand.indexTipTracked};}
-    frame.bench=props_.update(cabinHands,now,layout);
+    frame.bench=props_.update(cabinHands,now,layout,pull,contacts);
     frame.selection=frame.bench.hovered;
     return frame;
 }

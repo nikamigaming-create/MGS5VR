@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <ostream>
+#include <string_view>
 
 namespace mgs5vr {
 // A UI-only terminal may outlive an authored shot while its input owner must
@@ -41,15 +42,32 @@ inline NativeIdroidRecovery nativeIdroidRecoveryForTutorialMode(std::optional<un
     if(!mode||*mode>16)return NativeIdroidRecovery::refuse;
     return *mode==0?NativeIdroidRecovery::ordinary:NativeIdroidRecovery::requestedStow;
 }
+inline NativeIdroidRecovery nativeIdroidStowRecovery(std::optional<unsigned> mode,
+    std::optional<bool> closing) noexcept {
+    if(!closing.has_value())return NativeIdroidRecovery::refuse;
+    return nativeIdroidRecoveryForTutorialMode(mode);
+}
+
+// Lua can successfully return a refusal, for example when a notice takes
+// ownership between polling the terminal and dispatching the close command.
+enum class NativeIdroidStowResult { refused, requested, completedGuide };
+inline NativeIdroidStowResult nativeIdroidStowResult(int status,std::string_view reply,
+    bool completedGuideEligible) noexcept {
+    if(status!=0)return NativeIdroidStowResult::refused;
+    if(reply=="requested")return NativeIdroidStowResult::requested;
+    if(completedGuideEligible&&reply=="completed guide closed")return NativeIdroidStowResult::completedGuide;
+    return NativeIdroidStowResult::refused;
+}
+
 inline void writeNativeIdroidTutorialModeJson(std::ostream& out,std::optional<unsigned> mode){
     if(nativeIdroidRecoveryForTutorialMode(mode)==NativeIdroidRecovery::refuse)out<<"null";
     else out<<*mode;
 }
 
 inline bool nativeIdroidTutorialPauseReleaseAllowed(std::optional<unsigned> mode,bool pauseMenu,
-    bool closing,bool requestedStow) noexcept {
+    std::optional<bool> closing,bool requestedStow) noexcept {
     if(!mode||*mode>16||pauseMenu)return false;
-    return *mode==0||(requestedStow&&closing);
+    return *mode==0||(requestedStow&&closing==true);
 }
 
 inline bool nativeIdroidHasPostStowHelp(std::optional<unsigned> mode) noexcept {

@@ -7,7 +7,8 @@ from unittest.mock import Mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools"))
 from gameplay_bot.core import BotFault
-from gameplay_bot.idroid import inspect_idroid, navigate_stationary, navigation_focus
+from gameplay_bot.idroid import device_orientation, inspect_idroid, navigate_stationary, navigation_focus
+from gameplay_bot.combat import inverse, mul
 
 
 class Clock:
@@ -186,6 +187,14 @@ class IdroidFocusTests(unittest.TestCase):
 
 
 class IdroidAcceptanceTests(unittest.TestCase):
+    def test_cabin_and_field_use_the_same_viewer_facing_left_grip(self):
+        neutral = device_orientation()
+        self.assertAlmostEqual(math.hypot(*neutral), 1., places=6)
+        self.assertGreater(abs(neutral[0]), .5)
+        relative = mul(device_orientation(20), inverse(neutral))
+        for got, expected in zip(relative, [0., math.sin(math.radians(10)), 0., math.cos(math.radians(10))]):
+            self.assertAlmostEqual(got, expected, places=6)
+
     def test_distinct_native_samples_from_both_sticks_with_neutral_exit(self):
         clock = Clock(); live = Live(clock)
         result = inspect_idroid(live, Behavior(live), clock=clock, sleep=clock.sleep)
