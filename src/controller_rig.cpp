@@ -1662,7 +1662,7 @@ bool apply(void* context,void* binding,PoseRestore& restore){
            ||(prone&&!(frame.controllers.weaponReady&&frame.controllers.supportGrip&&presentationGrips[side])))return;
         const size_t clavicle=side?9:5,shoulder=clavicle+1;
         auto before=bone(q,p,clavicle);
-        if(!prone&&presentationGrips[side]&&(trackedBody||(side&&fullBody&&untrackedHip))){
+        if(!prone&&presentationGrips[side]&&(trackedBody||(side&&frame.body.valid&&untrackedHip))){
             const ArmPose native{bone(q,p,shoulder),bone(q,p,shoulder+1),bone(q,p,shoulder+2)};
             const auto fitted=trackedBody?trackedClavicle(before,native,target,trackedBody->shoulders[side]):
                 holsterClavicle(before,native,target,eyesInModel,*untrackedHip,hipLook);
